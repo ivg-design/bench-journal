@@ -1,0 +1,154 @@
+# User guide
+
+## Connecting the instruments
+Each instrument panel has a link bar. **Connect** finds the instrument by its USB ID (DPS-150 `2E3C:5740`, 2C23T
+`2E3C:5720`) and opens its port. If another program holds the port, the panel says so and waits; close that program
+and press **Retry**. **⏏ Release** frees the port for another program. **Auto-connect** (off by default) connects
+whenever the instrument appears. For the DPS-150, connect its **micro-USB** data port (the USB-C port is power only).
+
+## Layout
+Four views, from the header or the keys:
+
+- **All** (`0` or `Esc`): every instrument fits the window with no scrolling (checked at 1440×900, 1728×1117 and 2560 wide).
+- **Focus** (`1` DPS, `2` 2C23T, `3` microscope): one instrument fills the window and the others become live tiles
+  (click a tile to swap).
+- **Composite** (`4`): one 1920×1080 picture with a main source and picture-in-picture tiles, for recording.
+
+The **Journal** drawer (`J`) holds the timeline, the checklist and **Project & sync**. It slides over the instruments
+and never pushes them off screen. In the desktop app, **⧉** pops an instrument out into its own window; the camera
+moves with it, since it is never opened twice.
+
+## DPS-150
+The panel shows output V, I and P, input voltage, temperature, CV/CC, output and protection state, with a chart.
+- **Setpoints:** the coarse and fine steppers (`« ‹ › »`; ↑/↓ coarse, ⌥↑/↓ fine) stage a value (shown amber)
+  until **Apply** or Enter.
+- **Output ON…** opens a confirm dialog with freshly read-back setpoints. **OUTPUT OFF** is always enabled.
+- **Presets M1–M6:** click loads one into V/I; ⌥-click saves V/I into it.
+- **Other controls:** OVP, OCP, OPP, OTP and LVP, the Ah/Wh counter, display brightness and beeper.
+- **Guards:** above 20 V or above 5.1 A is refused, and so are protection values outside the supply's ranges.
+
+## 2C23T (OpenScope firmware)
+**Control** must be switched on first; it is off every time the server starts.
+- **DMM:** a function grid (DCV, ACV, Ω, continuity, diode, capacitance, DCA, ACA, DCmA, ACmA, °C, °F, Auto), plus
+  Hold, Rel and min/avg/max.
+- **Scope:**
+  - **Acquisition:** CH1/CH2 with Run, Stop, Single and Auto; timebase, V/div per channel, AC/DC coupling, channel
+    enable.
+  - **Timebase and V/div:** the − and + buttons change them one step at a time. Picking a value from the list
+    steps the device there. The list is a plain 1-2-5 series; a value the device does not have is refused with
+    the setting it stopped at.
+  - **Trigger:** mode, source, edge and level; the level line is drawn on the trace.
+  - **Measurements:** per channel: Vpp, Vrms, Vavg, Vmax, Vmin, frequency, period, duty ±, rise and fall. Each value
+    is tagged **fw** (from the device) or **calc** (computed from the frame), and shows "—" when it can't be
+    measured. In All view they are compact rows.
+- **Generator:** waveform, frequency, amplitude, duty, run/stop.
+- **Capture:** saves the waveform as CSV + PNG into the session.
+- **Not offered:** a manual DMM range (the firmware auto-ranges) and a generator offset (no command for it).
+
+## Charts (DPS, DMM, scope)
+- **Window:** 10 s, 1 min, 5 min, 15 min or the whole session.
+- **Y axis:** auto or manual per trace. On the scope, a view V/div zooms the display without changing the device.
+- **Zoom:** drag or wheel to zoom, Shift-drag to pan, ⟲ to follow live again. The range strip under the chart shows
+  where you are in the record (a mini-map).
+- **Hold:** ⏸ or `H` freezes the view while logging continues.
+- **Markers:** click in ⌖ mode, or hover and press `M`. Each one records its values. The strip shows the last two
+  markers' Δt, ΔV, ΔI, ΔP (1/Δt on the scope).
+- **Cursors:** X, Y or XY pairs with drag handles that snap to the trace. The readout is editable: type a value.
+  Keyboard: Tab selects a cursor, arrows move it 1 px, Shift+arrows 10 px.
+- **Levels and annotations:** horizontal level lines; shaded range annotations from agents.
+- **Export:** ⤓ saves the visible window as PNG + CSV into the session.
+
+## Microscope
+- **Camera:** device and resolution pickers. The live view has digital zoom (slider or wheel), pan, rotate 90°, flip,
+  freeze and crosshair/grid guides.
+- **Drawing tools:** line `l`, caliper `c`, rectangle `r` (W×H), circle `o` (Ø), angle `a`, text `t`, select `s`,
+  eraser `e`, calibrate `k`. The keys work while the pointer is over the microscope or it is the focused panel.
+- **More keys:** `f` freezes the image, Space takes a snapshot. To pan: hold Space or Alt and drag, or drag with
+  the middle button.
+- **Agents:** an agent can add arrows, ellipses, polygons, paths, numbered pins, crosshairs and text, grab the
+  current frame, and point at something with a blinking pin. With **follow agent** switched on (in the Overlays
+  box), a pointer from an agent brings the microscope to Focus. See the [agent guide](AGENT-GUIDE.md).
+- **Overlays stay on the part:** they are stored in image coordinates, so they follow zoom, pan, rotate and flip.
+  Each one shows its author and is logged in the timeline with its measurement.
+- **Editing:**
+  - **Right-click** an overlay (or Ctrl-click, or a two-finger click) for Delete, Edit label, Colour, Lock, Hide,
+    Copy value and Add to journal.
+  - **On empty image:** Clear all, Clear agent marks, Hide overlays.
+  - **Select:** click; Shift-click or drag a box selects several, then press Delete.
+  - **Eraser:** removes whatever it crosses, but never a locked overlay.
+  - **List:** the overlay list has eye and trash buttons.
+  - **Undo/redo:** ⌘Z / ⇧⌘Z, 100 steps; one eraser stroke is one step.
+  - Agents' overlays can be removed like your own; the timeline records who removed whose.
+- **Calibration** (`K`, or click the chip): see [CALIBRATION.md](CALIBRATION.md).
+  - **Methods:** a grid target (most accurate; also handles a tilted camera and lens distortion), a ruler whose
+    ticks are found automatically, two points with a loupe and edge snap, or a rough preset such as a header
+    pitch or a coin.
+  - **Results:** every mm value carries an uncertainty. **Check** compares the calibration with a known length
+    and offers a correction, which is only applied when you say so.
+  - **Profiles:** keep one calibration per optics setting and pick it from the list.
+  - **Safeguards:** the chip in the header always names the active calibration. If the camera or resolution
+    doesn't match it, sizes are shown in pixels with a warning, never as a wrong mm value. Digital zoom never
+    affects calibration; the microscope's own zoom ring does, so pick the matching profile or calibrate again.
+- **Snapshot:** two PNGs at full camera resolution, one clean and one with overlays and the scale bar. Every
+  measurement goes into the timeline.
+- **Record:** MP4 (H.264) in the desktop app and Chrome, WebM elsewhere.
+
+## Composite
+Pick a main source (scope, microscope, DPS or DMM) and up to three picture-in-picture tiles. Drag a tile to move it
+(it snaps to corners) and drag its corner handle to resize; the toolbar sets corners and sizes. Presets keep layouts. Three are included:
+- "Scope + microscope PiP + DPS"
+- "Microscope + DPS"
+- "DPS + DMM + microscope"
+
+**Snapshot** saves the 1920×1080 picture together with each source's own files. **Record** writes a 30 fps video
+(15 fps if the machine can't keep up; the toolbar shows the rate). Right-click over the microscope edits overlays
+here too.
+
+## Sessions and reports
+**Start session** creates `~/Bench Sessions/YYYY-MM-DD_HHMM_<name>/` containing:
+- `session.json` and `events.jsonl` (the timeline);
+- `dps.csv` and `dmm.csv` (about 2 Hz);
+- `markers.json` and `checklist.json`;
+- folders `images/`, `scope/`, `charts/` and `video/`.
+
+Anything saved with no session running starts one named `quick`. **Export** writes `report.md` and `report.html`
+(plots, images, the timeline with overlays, markers and measurements, and the checklist) into the report folder
+(default `~/Bench Sessions/reports/`; set `report_dir` in config.json).
+
+## Checklist
+The checklist in the Journal drawer is bound to the running session. Each step cites a source document and line
+range. Readings can be typed in or taken live from the DPS or the DMM. Each one is judged pass or fail against the
+limits in the checklist file; suggested supply settings are copy-only, so the checklist never writes to the supply.
+
+The bundled example is `checklist/example-first-power-up.json`. For your own:
+1. Copy the example and its source document.
+2. Edit them.
+3. Put the JSON in `~/Library/Application Support/Bench Journal/checklists/` (the first `*.json` there is used), or
+   set `"checklist": "/path/to/file.json"` in config.json.
+
+## Projects and GitHub sync
+A project is a folder of sessions with its own git repository. Create and switch projects in **Project & sync** in
+the Journal drawer.
+- **Commits:** automatic, after a short debounce, and immediately on session stop, snapshots and checklist verdicts.
+- **Sync to GitHub:** you need a credential, and there are two ways:
+  - Use the GitHub CLI's login (`gh auth login`).
+  - Paste a fine-grained token with Contents read/write access to the repository.
+
+  A third button, sign-in with GitHub's device code, appears only if you set an OAuth app client id (with device
+  flow enabled) as `oauth_client_id` in config.json. Bench Journal ships without one.
+
+  A pasted or signed-in token is stored in the macOS Keychain only. It is never shown again, logged or written to
+  a file.
+- **Remote:** create a new repository (**private** unless you confirm public) or link an existing one.
+- **Status:** the header chip shows synced, pending, offline or diverged.
+- **Diverged remote:** sync stops and shows what happened. It never force-pushes.
+- **Content:** choose what to sync (session, events, CSV, checklist, images, scope, reports). Videos are off by
+  default and go through Git LFS when on.
+
+## Configuration
+`~/Library/Application Support/Bench Journal/config.json`, every key optional:
+```json
+{ "user_name": "sam", "sessions_dir": "~/Bench Sessions", "report_dir": "~/Documents/bench-reports",
+  "checklist": "~/Documents/my-checklist.json" }
+```
+Restart the server after editing it: `launchctl kickstart -k gui/$(id -u)/com.ivgdesign.bench-journal`.

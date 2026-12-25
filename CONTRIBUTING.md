@@ -1,0 +1,27 @@
+# Contributing
+
+Issues and pull requests are welcome.
+
+## Setup
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
+.venv/bin/python -m pytest -q
+```
+The desktop shell needs Rust (the version in `desktop/rust-toolchain.toml`) and Node; see docs/ARCHITECTURE.md.
+
+The browser suites (`tests/e2e*.mjs`) need Chrome and `npm install` in `tests/node`; set `CHROME` to use another
+Chrome or Chromium binary. Start a fresh test server for each one with `tests/testserver_up.sh` (port 8788, pty
+emulators), then run for example `node tests/e2e2.mjs`. `node tests/make_screenshots.mjs` regenerates
+`docs/images/` from the emulators and a synthetic camera frame.
+
+## Rules
+- **Tests never touch real hardware.** Use the pty emulators in `tests/emulators/` and mocks. Driver tests must
+  refuse to run if they would open a real `/dev/cu.*` port.
+- **Keep the supply guards in the server** (`server/guards.py`). Don't add a path that bypasses them, and don't
+  add an override: more than 20 V or 5.1 A is always refused.
+- **Licensing.** Contributions are MIT. Don't copy code from GPL projects (including DPS-150 tools and the OpenScope
+  firmware); protocol facts with attribution are fine. Add any new third-party file to THIRD_PARTY_NOTICES.md.
+- **No personal data** in code, tests, fixtures or screenshots: no usernames, home paths, IPs, hostnames or tokens.
+  Screenshots come from the emulators and a fake camera.
+- Python: standard library style, 4 spaces, 120 columns. JS: vanilla ES modules, no build step.
+- Add a CHANGELOG entry under "Unreleased".
