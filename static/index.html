@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bench Journal</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="mode-all">
+<header class="bar">
+  <div class="brand"><span class="logo"></span>Bench Journal</div>
+  <div class="session">
+    <span class="dot" id="sessDot"></span>
+    <input id="sessName" placeholder="session name" maxlength="60" spellcheck="false">
+    <button id="sessBtn" class="btn primary">Start session</button>
+    <span class="sess-info" id="sessInfo">not recording</span>
+  </div>
+  <nav class="views" id="views" aria-label="Layout">
+    <button data-view="all" class="on" title="All instruments (Esc)">All</button>
+    <button data-view="dps" title="Focus DPS-150 (1)"><kbd>1</kbd>DPS</button>
+    <button data-view="o2" title="Focus 2C23T (2)"><kbd>2</kbd>2C23T</button>
+    <button data-view="cam" title="Focus microscope (3)"><kbd>3</kbd>Microscope</button>
+    <button data-view="comp" title="Composite: one view with picture-in-picture tiles, for snapshots and recordings (4)"><kbd>4</kbd>Composite</button>
+  </nav>
+  <div class="bar-right">
+    <button id="syncChip" class="syncchip" title="Project sync (git / GitHub)">sync —</button>
+    <button id="drawerBtn" class="btn ghost" title="Timeline and checklist (J)">Journal <span id="tlCount" class="count">0</span></button>
+    <button id="exportBtn" class="btn ghost" title="Write report.md + report.html for this session (into the project's reports/ or the configured report folder)">Export</button>
+    <span class="link-state" id="linkState" title="server link">●</span>
+  </div>
+</header>
+
+<main id="stage">
+  <aside id="rail" aria-label="Other instruments">
+    <button class="tile" data-tile="dps"><span class="t-name">DPS-150</span><span class="t-main" id="tDps">—</span><span class="t-sub" id="tDpsSub"></span></button>
+    <button class="tile" data-tile="o2"><span class="t-name">2C23T</span><span class="t-main" id="tO2">—</span><span class="t-sub" id="tO2Sub"></span></button>
+    <button class="tile" data-tile="cam"><span class="t-name">Microscope</span><canvas id="tCam" width="320" height="180"></canvas><span class="t-sub" id="tCamSub"></span></button>
+    <button class="tile all" data-tile="all">All instruments <kbd>Esc</kbd></button>
+  </aside>
+
+  <!-- ============================== DPS-150 ============================== -->
+  <section class="panel" id="pDps" data-panel="dps">
+    <div class="ph">
+      <h2>DPS-150</h2>
+      <span class="badge" id="dpsBadge">—</span>
+      <span class="pill" id="dpsOut">—</span>
+      <span class="pill" id="dpsMode">—</span>
+      <span class="pill" id="dpsProt">—</span>
+      <span class="grow"></span>
+      <button class="icon popout" data-popout="dps" title="Open in its own window" hidden>⧉</button>
+      <button class="icon focus" data-focus="dps" title="Focus (1)">⤢</button>
+    </div>
+    <div class="linkbar" id="dpsLink"></div>
+    <div class="pbody dps-body">
+      <div class="col main">
+        <div class="readouts">
+          <div class="ro v"><label>Vout</label><b id="dVout">—</b><i>V</i></div>
+          <div class="ro i"><label>Iout</label><b id="dIout">—</b><i>A</i></div>
+          <div class="ro p"><label>Pout</label><b id="dPout">—</b><i>W</i></div>
+          <div class="ro mini full"><label>Vin</label><b id="dVin">—</b><label>Temp</label><b id="dTemp">—</b></div>
+        </div>
+        <div class="chartbox" id="cDps"></div>
+      </div>
+      <div class="col side">
+        <div class="group setp">
+          <div class="sp" data-sp="v">
+            <label>V set</label>
+            <button class="st" data-step="-0.1" title="−0.1 V (coarse)">«</button><button class="st" data-step="-0.01" title="−0.01 V (fine)">‹</button>
+            <input id="inV" type="number" step="0.01" min="0" max="20" inputmode="decimal">
+            <button class="st" data-step="0.01" title="+0.01 V">›</button><button class="st" data-step="0.1" title="+0.1 V">»</button>
+            <span class="u">V</span>
+          </div>
+          <div class="sp" data-sp="i">
+            <label>I limit</label>
+            <button class="st" data-step="-0.01" title="−0.01 A (coarse)">«</button><button class="st" data-step="-0.001" title="−0.001 A (fine)">‹</button>
+            <input id="inI" type="number" step="0.001" min="0" max="5.1" inputmode="decimal">
+            <button class="st" data-step="0.001" title="+0.001 A">›</button><button class="st" data-step="0.01" title="+0.01 A">»</button>
+            <span class="u">A</span>
+          </div>
+          <div class="row">
+            <span class="pending" id="spPending"></span>
+            <button class="btn" id="setBtn">Apply</button>
+          </div>
+        </div>
+        <div class="row outrow">
+          <button class="btn warn" id="onBtn">Output ON…</button>
+          <button class="btn off" id="offBtn">OUTPUT OFF</button>
+        </div>
+        <div class="group full">
+          <h3>Presets <small>click: load into V/I · ⌥-click: save V/I into it</small></h3>
+          <div class="presets" id="presets"></div>
+        </div>
+        <div class="group full">
+          <h3>Protection</h3>
+          <table class="prot" id="protTbl"></table>
+        </div>
+        <div class="group full twin">
+          <div><h3>Ah / Wh counter</h3><div class="counter"><b id="dAh">—</b><b id="dWh">—</b><button class="btn" id="meterBtn">Start</button></div></div>
+          <div><h3>Device</h3><div class="devset"><label>Bright <input id="inBright" type="number" min="1" max="10" step="1"></label><label>Beep <input id="inVol" type="number" min="0" max="10" step="1"></label></div></div>
+        </div>
+        <div class="msg" id="dpsMsg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== 2C23T ============================== -->
+  <section class="panel" id="pO2" data-panel="o2">
+    <div class="ph">
+      <h2>2C23T</h2>
+      <span class="badge" id="o2Badge">—</span>
+      <div class="seg modes" id="modeRow" title="Device mode (needs “control”)">
+        <button class="mode" data-mode="dmm">DMM</button><button class="mode" data-mode="scope">Scope</button><button class="mode" data-mode="gen">Gen</button>
+      </div>
+      <label class="toggle" title="Off: read-only. On: the controls send commands to the 2C23T. Off at every server start."><input type="checkbox" id="o2Ctl"><span>control</span></label>
+      <span class="grow"></span>
+      <button class="icon popout" data-popout="o2" title="Open in its own window" hidden>⧉</button>
+      <button class="icon focus" data-focus="o2" title="Focus (2)">⤢</button>
+    </div>
+    <div class="linkbar" id="o2Link"></div>
+    <div class="pbody o2-body">
+      <div class="col main">
+        <div class="blk dmmblk" id="dmmBlk">
+          <div class="dmm">
+            <div class="dmm-val"><b id="mVal">—</b><i id="mUnit"></i></div>
+            <div class="dmm-meta"><span id="mFn">—</span><span id="mFlags"></span><span id="mStats"></span></div>
+          </div>
+          <div class="chartbox" id="cDmm"></div>
+        </div>
+        <div class="blk scopeblk" id="scopeBlk">
+          <div class="scope-head">
+            <span class="sc-info" id="scInfo">not in scope mode</span>
+            <span class="grow"></span>
+            <span class="sc-quick">
+              <button class="btn sm sc" data-sc="runstop" id="scRun">Run</button>
+              <button class="btn sm sc" data-sc="tb" data-v="-" title="Timebase faster">TB −</button><b id="scTb">—</b><button class="btn sm sc" data-sc="tb" data-v="+" title="Timebase slower">TB +</button>
+              <button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="-">CH1 −</button><b id="scV1">—</b><button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="+">CH1 +</button>
+            </span>
+            <button class="btn sm" id="capBtn" title="Save CSV + PNG of this waveform into the session">Capture</button>
+          </div>
+          <div class="scope-main">
+            <div class="chartbox" id="cScope"></div>
+            <div class="measpanel full" id="measPanel" aria-label="Per-channel measurements"></div>
+            <div class="measpop" id="measPop" hidden></div>
+          </div>
+          <div class="meas-compact" id="measCompact"></div>
+        </div>
+        <div class="blk genblk" id="genBlk"><div class="gen-ro" id="genRo">—</div></div>
+      </div>
+      <div class="col side full">
+        <div class="group ctl-dmm">
+          <h3>DMM function</h3>
+          <div class="fgrid" id="dmmFuncs"></div>
+          <div class="row"><button class="btn sm tg" id="mHold">Hold</button><button class="btn sm tg" id="mRel">Rel</button><button class="btn sm" id="mStatReset">Reset min/avg/max</button></div>
+          <p class="hint">Ranging is automatic in the OpenScope firmware (no manual range command).</p>
+        </div>
+        <div class="group ctl-scope">
+          <h3>Acquire <small>device</small></h3>
+          <div class="row"><button class="btn sm sc" data-sc="run">Run</button><button class="btn sm sc" data-sc="stop">Stop</button><button class="btn sm sc" data-sc="single">Single</button><button class="btn sm sc" data-sc="auto">Auto</button></div>
+          <h3>Timebase <small>device: changes the acquisition</small></h3>
+          <div class="row"><button class="btn sm sc" data-sc="tb" data-v="-">−</button><select id="selTb"></select><button class="btn sm sc" data-sc="tb" data-v="+">+</button><span class="unit">/div</span></div>
+          <div class="chgrid">
+            <div class="ch ch1"><h4><label><input type="checkbox" id="en1"> CH1</label></h4>
+              <div class="row"><button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="-">−</button><select id="selV1"></select><button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="+">+</button></div>
+              <div class="seg"><button data-coup="1" data-dc="0">AC</button><button data-coup="1" data-dc="1">DC</button></div></div>
+            <div class="ch ch2"><h4><label><input type="checkbox" id="en2"> CH2</label></h4>
+              <div class="row"><button class="btn sm sc" data-sc="vdiv" data-ch="2" data-v="-">−</button><select id="selV2"></select><button class="btn sm sc" data-sc="vdiv" data-ch="2" data-v="+">+</button></div>
+              <div class="seg"><button data-coup="2" data-dc="0">AC</button><button data-coup="2" data-dc="1">DC</button></div></div>
+          </div>
+          <h3>Trigger</h3>
+          <div class="row"><select id="trMode"><option value="0">Auto</option><option value="1">Normal</option><option value="2">Single</option><option value="3">Free</option></select>
+            <select id="trSrc"><option value="1">CH1</option><option value="2">CH2</option></select>
+            <div class="seg"><button data-edge="0" title="rising">↑</button><button data-edge="1" title="falling">↓</button></div></div>
+          <div class="row"><input type="range" id="trLevel" min="0" max="255" step="1"><b id="trLevelV">—</b></div>
+        </div>
+        <div class="group ctl-gen">
+          <h3>Generator</h3>
+          <div class="row"><select id="genWave"></select><button class="btn sm" id="genRun">Run</button><button class="btn sm" id="genStop">Stop</button></div>
+          <div class="row"><label class="num">Freq <input id="genFreq" type="number" min="1" max="2000000" step="1"> Hz</label></div>
+          <div class="row"><label class="num">Amp <input id="genAmp" type="number" min="0.1" max="3.3" step="0.1"> V</label><label class="num">Duty <input id="genDuty" type="number" min="1" max="99" step="1"> %</label></div>
+          <p class="hint">No offset: the OpenScope firmware has no generator offset command.</p>
+        </div>
+        <div class="msg" id="o2Msg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== Microscope ============================== -->
+  <section class="panel" id="pCam" data-panel="cam">
+    <div class="ph">
+      <h2>Microscope</h2>
+      <span class="badge" id="camBadge">off</span>
+      <span class="pill rec" id="recPill" hidden>● REC <span id="recTime">0:00</span></span>
+      <span class="calchip" id="calChip">—</span>
+      <span class="grow"></span>
+      <button class="icon popout" data-popout="cam" title="Open in its own window" hidden>⧉</button>
+      <button class="icon focus" data-focus="cam" title="Focus (3)">⤢</button>
+    </div>
+    <div class="pbody cam-body">
+      <div class="col main">
+        <div class="camtools">
+          <select id="camSel"><option value="">— camera —</option></select>
+          <button class="btn sm" id="camStart">Start</button>
+          <span class="tools" id="drawTools">
+            <button data-tool="select" class="on" title="Select / move (S)">⬚</button>
+            <button data-tool="line" title="Line / distance (L)">╱</button>
+            <button data-tool="caliper" title="Caliper (C)">⊢⊣</button>
+            <button data-tool="rect" title="Rectangle W×H (R)">▭</button>
+            <button data-tool="circle" title="Circle diameter (O)">◯</button>
+            <button data-tool="angle" title="Angle (A)">∠</button>
+            <button data-tool="text" title="Text label (T)">T</button>
+            <button data-tool="calibrate" title="Calibrate: grid, ruler, two points or a preset; check (K)">⇹</button>
+            <button data-tool="erase" title="Eraser: click or drag across overlays to remove them (E)">⌫</button>
+          </span>
+          <span class="grow"></span>
+          <button class="btn sm primary" id="snapBtn" disabled>Snapshot</button>
+          <button class="btn sm" id="recBtn" disabled>Record</button>
+        </div>
+        <div class="video" id="camView">
+          <video id="video" playsinline muted></video>
+          <canvas id="camCanvas"></canvas>
+          <canvas id="ovCanvas"></canvas>
+          <div class="vnote" id="camNote">Pick a camera and press Start.</div>
+          <div class="legend" id="ovLegend"></div>
+          <div class="calprompt" id="calPrompt" hidden></div>
+          <div class="calpanel" id="calPanel" hidden>
+            <header title="Drag to move · double-click to put back"><b>Calibrate</b><span class="grow"></span><label class="toggle" title="Magnified inset next to the cursor"><input type="checkbox" id="cpLoupe" checked><span>loupe</span></label><button class="icon" id="calPanelClose" title="Close (Esc)">✕</button></header>
+            <div class="seg caltabs" id="calTabs"><button data-ct="grid">Grid</button><button data-ct="ruler">Ruler</button><button data-ct="two">Two-point</button><button data-ct="preset">Preset</button><button data-ct="check">Check</button></div>
+            <section data-cp="grid">
+              <p class="hint">Checkerboard or dot grid, whole target in view. Best accuracy; plane model when the camera looks at an angle.</p>
+              <div class="row"><select id="cpPattern"><option value="checker">checker</option><option value="dots">dots</option></select>
+                <label class="num" title="checker: INNER corners (squares − 1); dots: dot count">cols <input id="cpCols" type="number" min="2" value="9"></label><label class="num">rows <input id="cpRows" type="number" min="2" value="6"></label></div>
+              <div class="row"><label class="num">pitch <input id="cpPitch" type="number" step="any" min="0" value="1.0"> mm</label>
+                <select id="cpModel"><option value="scale">scale X/Y + rotation</option><option value="plane">plane (perspective)</option></select>
+                <label class="toggle" title="Estimate radial lens distortion (k1, k2)"><input type="checkbox" id="cpDist"><span>lens distortion</span></label></div>
+              <div class="row end"><button class="btn primary sm" id="cpDetect">Detect</button></div>
+            </section>
+            <section data-cp="ruler">
+              <p class="hint">Drag a line along the ruler's tick marks (stage micrometer, steel rule). Ticks are found to a fraction of a pixel; detected ticks are drawn on the image.</p>
+              <div class="row"><label class="num">pitch <input id="cpRPitch" type="number" step="any" min="0" value="0.1"> mm</label><label class="num" title="Width of the band read across the line">band <input id="cpBand" type="number" min="4" value="12"> px</label></div>
+              <div class="row"><button class="btn sm tg" id="cpRun2" title="Draw a second run across a perpendicular ruler for separate X / Y scales">2nd run ⟂</button><span class="cpinfo" id="cpRunInfo"></span></div>
+              <div class="row end"><button class="btn primary sm" id="cpMeasure" disabled>Measure ticks</button></div>
+            </section>
+            <section data-cp="two preset">
+              <p class="hint" data-cp="two">Drag across a feature of known length, edge to edge. Repeat to see the spread. Least accurate of the methods (±1 px per end).</p>
+              <p class="hint" data-cp="preset">Known objects: <b>rough</b> (real parts vary 0.1–1 %). Drag across one pitch / the width.</p>
+              <div class="row" data-cp="two"><label class="num">length <input id="cpLen" type="number" step="any" min="0" placeholder="1.00"></label><select id="cpUnit"><option value="mm">mm</option><option value="um">µm</option></select></div>
+              <div class="row" data-cp="preset"><select id="cpPreset"></select></div>
+              <ol class="cppairs" id="cpPairs"></ol>
+              <div class="cpinfo" id="cpSpread"></div>
+              <div class="row"><label class="toggle" title="Move each end onto the nearest strong edge along the line (server side, sub-pixel)"><input type="checkbox" id="cpSnap" checked><span>edge snap</span></label>
+                <span class="grow"></span><button class="btn sm tg" id="cpRepeat" title="The next line adds a pick instead of replacing the last one">Repeat +</button><button class="btn sm primary" id="cpSave" disabled>Save</button></div>
+            </section>
+            <section data-cp="check">
+              <p class="hint">Measure something of known length with the active calibration. A failed check offers a correction; it is never applied by itself.</p>
+              <div class="cpinfo" id="cpCheckLine"></div>
+              <div class="row"><label class="num">true <input id="cpTrue" type="number" step="any" min="0" placeholder="1.00"></label><select id="cpTrueUnit"><option value="mm">mm</option><option value="um">µm</option></select>
+                <label class="num">tol ± <input id="cpTol" type="number" step="any" min="0" value="1"> %</label></div>
+              <div class="row end"><button class="btn sm warn" id="cpFix" hidden>Apply</button><button class="btn sm primary" id="cpCheck" disabled>Check</button></div>
+            </section>
+            <div class="row" data-cp="grid ruler two preset"><label class="num">Name <input id="cpName" maxlength="40" placeholder="e.g. 0.7× ring"></label><span class="grow"></span><button class="btn sm ghost" id="cpClear">Clear</button></div>
+            <div class="msg" id="cpMsg"></div>
+          </div>
+        </div>
+        <div class="camstatus"><span id="camMsg"></span><span class="grow"></span><span id="camView2"></span></div>
+      </div>
+      <div class="col side full">
+        <div class="group">
+          <h3>Calibration</h3>
+          <div class="calbox" id="calBox"></div>
+          <div class="row"><select id="calSel" title="Calibration profiles: ● fits the live camera/resolution"></select><button class="btn sm" id="calUse">Use</button><button class="btn sm" id="calDel" title="Delete the selected calibration">✕</button></div>
+          <div class="row"><button class="btn sm" id="calOpen" title="Grid, ruler, two-point or preset (K)">Calibrate…</button><button class="btn sm" id="calCheckBtn" title="Measure a known length: pass/fail and error %">Check</button></div>
+          <p class="hint">Calibrate with a grid, a ruler, two points or a preset (⇹ / K). Stored per camera and resolution with a name; the microscope's own zoom ring is invisible to software: pick the matching profile or recalibrate.</p>
+        </div>
+        <div class="group">
+          <h3>View</h3>
+          <div class="row"><label class="num">Zoom <input type="range" id="zoom" min="1" max="8" step="0.1" value="1"></label><b id="zoomV">1.0×</b><button class="btn sm" id="viewReset">Reset</button></div>
+          <div class="row"><button class="btn sm tg" id="freezeBtn">Freeze</button><button class="btn sm" id="rotBtn">Rotate 90°</button><button class="btn sm tg" id="flipH">Flip ↔</button><button class="btn sm tg" id="flipV">Flip ↕</button></div>
+          <div class="row"><div class="seg" id="guideSeg"><button data-guide="none" class="on">No guide</button><button data-guide="cross">Crosshair</button><button data-guide="grid">Grid</button></div></div>
+          <div class="row"><label class="num">Resolution <select id="camRes"><option value="">camera default</option><option value="640x480">640×480</option><option value="1280x720">1280×720</option><option value="1920x1080">1920×1080</option><option value="2560x1440">2560×1440</option><option value="3840x2160">3840×2160</option></select></label></div>
+        </div>
+        <div class="group grow-g">
+          <h3>Overlays <small id="ovCount"></small></h3>
+          <div class="row"><label class="toggle"><input type="checkbox" id="ovShow" checked><span>show</span></label>
+            <label class="toggle" title="Agents pointing at something bring the microscope to Focus"><input type="checkbox" id="followAgent"><span>follow agent</span></label>
+            <span class="grow"></span><button class="btn sm" id="ovClearMine">Clear mine</button><button class="btn sm" id="ovClearAgents">Clear agents'</button></div>
+          <ol class="ovlist" id="ovList"></ol>
+        </div>
+      </div>
+    </div>
+  </section>
+  <!-- ============================== Composite (PiP) ============================== -->
+  <section class="panel" id="pComp" data-panel="comp">
+    <div class="ph comp-ph">
+      <h2>Composite</h2>
+      <label class="num">Main <select id="compMain"><option value="scope">2C23T scope</option><option value="cam">Microscope</option><option value="dps">DPS-150</option><option value="dmm">2C23T DMM</option></select></label>
+      <select id="compAdd"></select>
+      <span id="compTileCtl" class="tilectl"></span>
+      <span class="grow"></span>
+      <select id="compPreset" title="layout presets"></select><button class="btn sm" id="compPresetUse">Use</button><button class="btn sm" id="compPresetSave">Save as…</button><button class="btn sm" id="compPresetDef">★ default</button>
+      <input id="compLabel" placeholder="project / step label" maxlength="80">
+      <span class="badge" id="compFps">—</span>
+      <button class="btn sm primary" id="compSnap" title="PNG of exactly this view + the clean sources">Snapshot</button>
+      <button class="btn sm" id="compRec" title="Record this view (MP4/WebM, 2 s chunks)">Record</button>
+      <label class="toggle" title="also record the clean microscope video"><input type="checkbox" id="compClean"><span>+ clean video</span></label>
+    </div>
+    <div class="compstage" id="compStage"><div class="compframe" id="compFrame"><canvas id="compCanvas" width="1920" height="1080"></canvas></div></div>
+  </section>
+</main>
+<div id="compSrc" aria-hidden="true"></div>
+
+<aside id="drawer" aria-label="Journal" hidden>
+  <div class="dtabs"><button data-dtab="tl" class="on">Timeline</button><button data-dtab="ck">Checklist <span id="ckProgress" class="count">—</span></button><button data-dtab="sy">Project &amp; sync</button><span class="grow"></span><button class="icon" id="drawerClose" title="Close (J)">✕</button></div>
+  <div class="dpane" id="dTl">
+    <div class="note-box"><textarea id="noteText" rows="2" placeholder="Note (⌘↩ to add)…"></textarea>
+      <div class="row"><button class="btn primary sm" id="noteBtn">Add note</button><button class="btn sm" id="markBtn">Marker</button></div></div>
+    <ol class="timeline" id="timeline"></ol>
+  </div>
+  <div class="dpane" id="dSy" hidden>
+    <section class="sy-sec"><h3>Project</h3>
+      <div class="row"><select id="syProj"></select><input id="syNewName" placeholder="new project name" maxlength="80"><button class="btn sm" id="syCreate">Create</button></div>
+      <p class="hint" id="syFolder"></p></section>
+    <section class="sy-sec"><h3>Status</h3>
+      <div class="sy-status" id="syStatus">—</div>
+      <div class="row"><button class="btn sm primary" id="syNow">Sync now</button><button class="btn sm" id="syPause">Pause</button></div></section>
+    <section class="sy-sec"><h3>What syncs</h3><div class="sy-inc" id="syInc"></div>
+      <div class="row"><label class="num">commit every <input id="syInterval" type="number" min="10" max="3600" step="10"> s while data flows</label></div>
+      <p class="hint">Also commits at once on notes, markers, snapshots, captures, checklist verdicts, session start/stop and export. Videos go through Git LFS (GitHub: 100 MB per file, LFS quota).</p></section>
+    <section class="sy-sec"><h3>GitHub credential <small>stored in the macOS Keychain; never shown again</small></h3>
+      <div id="syCred"></div>
+      <div class="row" id="syGhRow" hidden><button class="btn sm" id="syUseGh">Use the gh login</button><span class="hint" id="syGhUser"></span></div>
+      <div class="row"><input id="syToken" type="password" autocomplete="off" placeholder="fine-grained token (Contents RW; + Administration RW to create repos)" style="flex:1"><button class="btn sm" id="sySaveTok">Save</button></div>
+      <div class="row" id="syDeviceRow" hidden><button class="btn sm" id="syDevice">Sign in with GitHub (device code)</button><span class="hint" id="syDeviceMsg"></span></div></section>
+    <section class="sy-sec"><h3>GitHub repo</h3>
+      <div id="syRemote" class="sy-status"></div>
+      <div class="row"><input id="syOwner" placeholder="owner" style="width:130px"><input id="syRepo" placeholder="repo name" style="width:170px">
+        <label class="toggle"><input type="checkbox" id="syPrivate" checked><span>private</span></label></div>
+      <div class="row"><button class="btn sm primary" id="syCreateRepo">Create repo</button><button class="btn sm" id="syLink">Link existing</button></div>
+      <p class="hint">Private by default: bench data can reveal unreleased hardware. Never force-pushes; if the remote diverges, syncing stops and says so.</p></section>
+  </div>
+  <div class="dpane" id="dCk" hidden>
+    <div class="ck-hint">Suggestions only: the checklist never changes the supply.</div>
+    <div class="ck-nosess" id="ckNoSess">Start a session to record the checklist.</div>
+    <h2 id="ckTitle" class="ck-title"></h2>
+    <div id="ckBody"></div>
+  </div>
+</aside>
+
+<dialog id="onDlg">
+  <form method="dialog">
+    <h3>Switch the DPS-150 output ON?</h3>
+    <p class="sub">Fresh read-back from the supply:</p>
+    <div class="confirm-vals"><div><label>Vset</label><b id="cV">—</b> V</div><div><label>Iset (limit)</label><b id="cI">—</b> A</div></div>
+    <p class="confirm-meta" id="cMeta"></p>
+    <p class="sub">Bench Journal reads the setpoints back again when it switches on, and switches straight back off if they differ.</p>
+    <div class="row end"><button class="btn" value="cancel" id="cCancel">Cancel</button><button class="btn warn" value="ok" id="cOk">Turn output ON</button></div>
+  </form>
+</dialog>
+<dialog id="txtDlg">
+  <form method="dialog">
+    <h3 id="txtTitle">Label</h3>
+    <div class="row"><input id="txtIn" maxlength="120" style="width:320px"></div>
+    <div class="row end"><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="ok">OK</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/vendor/uPlot.iife.min.js"></script>
+<script src="/static/js/core.js"></script>
+<script src="/static/js/charts.js"></script>
+<script src="/static/js/dps.js"></script>
+<script src="/static/js/o2.js"></script>
+<script src="/static/js/cam.js"></script>
+<script src="/static/js/journal.js"></script>
+<script src="/static/js/composite.js"></script>
+<script src="/static/js/sync.js"></script>
+<script src="/static/js/main.js"></script>
+</body>
+</html>
