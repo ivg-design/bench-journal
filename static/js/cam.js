@@ -929,7 +929,8 @@
   (async () => {
     if (!navigator.mediaDevices) { $('camNote').textContent = 'No camera API on this page.'; return; }
     await listCams();
-    const auto = QS.get('autocam') === '1' || BJ.solo === 'cam' || localStorage.getItem('bj.camOn') === '1';
+    // ?autocam=0 never starts the camera by itself (it then only starts on Start); ?autocam=1 always does
+    const auto = QS.get('autocam') !== '0' && (QS.get('autocam') === '1' || BJ.solo === 'cam' || localStorage.getItem('bj.camOn') === '1');
     let granted = false;
     try { granted = (await navigator.permissions.query({ name: 'camera' })).state === 'granted'; } catch { granted = BJ.tauri; }
     // WebKit (desktop app) reports 'prompt' even after macOS granted the camera: trust the remembered state there

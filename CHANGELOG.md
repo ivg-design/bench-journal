@@ -60,6 +60,7 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
   - Only the key names the client sends are accepted, and a hold/rel toggle is sent as an explicit on or off.
   - Waveform 11 is named "sinker pulse", as upstream calls it.
 - GitHub sign-in by device code is offered only when an OAuth client id is configured.
+- `?autocam=0` in the address opens a window without starting the camera.
 
 ## 0.2.0 - 2026-12-24
 ### Added

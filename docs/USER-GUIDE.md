@@ -60,7 +60,8 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
 
 ## Microscope
 - **Camera:** device and resolution pickers. The live view has digital zoom (slider or wheel), pan, rotate 90°, flip,
-  freeze and crosshair/grid guides.
+  freeze and crosshair/grid guides. The camera starts again by itself if it was on last time; add `?autocam=0` to
+  the address to open the window without starting it.
 - **Drawing tools:** line `l`, caliper `c`, rectangle `r` (W×H), circle `o` (Ø), angle `a`, text `t`, select `s`,
   eraser `e`, calibrate `k`. The keys work while the pointer is over the microscope or it is the focused panel.
 - **More keys:** `f` freezes the image, Space takes a snapshot. To pan: hold Space or Alt and drag, or drag with
