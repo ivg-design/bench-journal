@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.lock
+      - name: pytest (drivers run on macOS only; no hardware, no camera, no network)
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider tests
+      - name: benchctl smoke test on the pty emulators
+        if: runner.os == 'macOS'
+        run: bash tests/ci_smoke.sh
