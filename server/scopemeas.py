@@ -1,0 +1,150 @@
+"""Per-channel scope measurements computed from one captured frame (volts vs time).
+
+Everything here is computed from the waveform samples; the firmware itself reports only frequency and Vpp per
+channel ($SCOPE), which the server passes alongside, tagged "fw". A value that cannot be derived honestly is None
+(shown as "—"): no frequency/period/duty without at least two full cycles, no rise/fall unless the 10–90 % edge
+spans at least 2 sample intervals (otherwise it is faster than the sampling can resolve).
+"""
+import math
+
+
+def _cross(t0, v0, t1, v1, level):
+    return t0 + (level - v0) * (t1 - t0) / (v1 - v0) if v1 != v0 else t0
+
+
+def measure(t, v, min_span=None):
+    pts = [(a, b) for a, b in zip(t or [], v or []) if b is not None and a is not None]
+    n = len(pts)
+    out = {"n": n, "vpp": None, "vrms": None, "vavg": None, "vmax": None, "vmin": None, "freq": None, "period": None,
+           "duty_pos": None, "duty_neg": None, "rise": None, "fall": None, "cycles": 0, "dt": None}
+    if n < 4:
+        return out
+    ys = [p[1] for p in pts]
+    vmax, vmin = max(ys), min(ys)
+    out.update(vmax=vmax, vmin=vmin, vpp=vmax - vmin, vavg=sum(ys) / n, vrms=math.sqrt(sum(y * y for y in ys) / n))
+    dt = (pts[-1][0] - pts[0][0]) / (n - 1)
+    out["dt"] = dt
+    span = vmax - vmin
+    # below this the signal is treated as DC/noise: no edges, no frequency (scope_math MIN_SPAN_COUNTS-like)
+    if span <= (min_span if min_span is not None else max(1e-6, 0.02 * max(abs(vmax), abs(vmin), 1e-3))):
+        return out
+    mid = (vmax + vmin) / 2
+    hyst = span * 0.1
+    lo10, hi90 = vmin + 0.1 * span, vmin + 0.9 * span
+    rises, falls = [], []
+    state = None   # "low" / "high": changes only when the signal passes mid ± hysteresis
+    for k in range(n):
+        y = pts[k][1]
+        new = "high" if y >= mid + hyst else "low" if y <= mid - hyst else None
+        if new is None or new == state:
+            continue
+        if state is not None:
+            # the mid-level crossing lies between the last sample on the old side and this one
+            j = k
+            while j > 0 and ((pts[j - 1][1] >= mid) if new == "high" else (pts[j - 1][1] < mid)):
+                j -= 1
+            j = max(j, 1)
+            (ta, va), (tb, vb) = pts[j - 1], pts[j]
+            (rises if new == "high" else falls).append(_cross(ta, va, tb, vb, mid))
+        state = new
+    if len(rises) >= 2:
+        cycles = len(rises) - 1
+        period = (rises[-1] - rises[0]) / cycles
+        out.update(cycles=cycles, period=period, freq=1.0 / period if period > 0 else None)
+        # duty over the whole cycles between the first and last rising crossings
+        hi_time = 0.0
+        for r in rises[:-1]:
+            f = next((x for x in falls if x > r), None)
+            if f is not None and f < r + period * 1.5:
+                hi_time += min(f - r, period)
+        if hi_time > 0:
+            d = 100.0 * hi_time / (rises[-1] - rises[0])
+            out.update(duty_pos=d, duty_neg=100.0 - d)
+    # rise / fall time (10–90 %) averaged over resolved edges
+    def edge_times(rising):
+        res = []
+        for k in range(1, n):
+            (ta, va), (tb, vb) = pts[k - 1], pts[k]
+            start_lvl, end_lvl = (lo10, hi90) if rising else (hi90, lo10)
+            crosses_start = (va < start_lvl <= vb) if rising else (va > start_lvl >= vb)
+            if not crosses_start:
+                continue
+            t_start = _cross(ta, va, tb, vb, start_lvl)
+            for j in range(k, n):
+                (tc, vc), (td, vd) = pts[j - 1], pts[j]
+                crosses_end = (vc < end_lvl <= vd) if rising else (vc > end_lvl >= vd)
+                if crosses_end:
+                    t_end = _cross(tc, vc, td, vd, end_lvl)
+                    if j - k >= 2:          # edge spans ≥ 2 sample intervals: resolvable
+                        res.append(t_end - t_start)
+                    else:
+                        res.append(None)   # faster than the sampling resolves
+                    break
+                if (vd < lo10 and rising) or (vd > hi90 and not rising):
+                    break
+        return res
+    for key, rising in (("rise", True), ("fall", False)):
+        e = edge_times(rising)
+        good = [x for x in e if x is not None]
+        out[key] = sum(good) / len(good) if good and len(good) >= max(1, len(e) // 2) else None
+        out[key + "_edges"] = len(good)
+        out[key + "_unresolved"] = len(e) - len(good)
+    return out
+
+
+def channel_block(name, ch_data, settings, scope_state, frame_n):
+    """Everything the UI/CLI/CSV need for one channel: computed values, firmware values, header info, provenance."""
+    k = name[-1]
+    enabled = bool(settings.get(f"ch{k}_enabled", k == "1")) if settings else bool(ch_data)
+    block = {"channel": name.upper(), "enabled": enabled and bool(ch_data),
+             "vdiv": (settings or {}).get(f"ch{k}_vdiv"), "coupling": None, "calc": None, "fw": {}}
+    if scope_state:
+        c = scope_state.get(f"coup{k}")
+        block["coupling"] = None if c is None else ("DC" if c else "AC")
+    if not block["enabled"]:
+        return block
+    block["calc"] = measure(ch_data.get("t"), ch_data.get("v"))
+    f, vpp = (settings or {}).get(f"ch{k}_freq_hz"), (settings or {}).get(f"ch{k}_vpp_v")
+    block["fw"] = {"freq": f if f else None, "vpp": vpp if vpp else None}
+    return block
+
+
+def measure_frame(scope):
+    """scope = server state['scope'] with full-resolution channels."""
+    if not scope or not scope.get("ok"):
+        return None
+    settings = scope.get("settings") or {}
+    st = scope.get("scope_state")
+    chans = scope.get("full") or scope.get("channels") or {}
+    return {name: channel_block(name, chans.get(name), settings, st, 0) for name in ("ch1", "ch2")}
+
+
+CSV_COLS = ["vpp", "vrms", "vavg", "vmax", "vmin", "freq", "period", "duty_pos", "duty_neg", "rise", "fall", "n", "cycles"]
+
+
+def csv_rows(meas, when_iso, t_rel, event, label=""):
+    rows = []
+    for name in ("ch1", "ch2"):
+        b = (meas or {}).get(name) or {}
+        c = b.get("calc") or {}
+        rows.append([when_iso, t_rel, event, label, name.upper(), b.get("enabled"), b.get("vdiv"), b.get("coupling"),
+                     (b.get("fw") or {}).get("vpp"), (b.get("fw") or {}).get("freq")] + [c.get(x) for x in CSV_COLS])
+    return rows
+
+
+CSV_HEADER = ["t_iso", "t_s", "event", "label", "channel", "enabled", "vdiv", "coupling", "fw_vpp_v", "fw_freq_hz"] + \
+             [f"calc_{c}" for c in CSV_COLS]
+
+
+def text(meas):
+    parts = []
+    for name in ("ch1", "ch2"):
+        b = (meas or {}).get(name) or {}
+        if not b.get("enabled"):
+            parts.append(f"{name.upper()} off")
+            continue
+        c = b["calc"] or {}
+        f = (b.get("fw") or {}).get("freq") or c.get("freq")
+        parts.append(f"{name.upper()} Vpp {c.get('vpp') or 0:.3g} V, Vrms {c.get('vrms') or 0:.3g} V, Vavg {c.get('vavg') or 0:.3g} V"
+                     + (f", f {f:.4g} Hz" if f else "") + (f", duty {c['duty_pos']:.1f} %" if c.get("duty_pos") is not None else ""))
+    return "; ".join(parts)
