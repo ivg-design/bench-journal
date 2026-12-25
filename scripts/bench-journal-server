@@ -1,0 +1,10 @@
+#!/bin/sh
+# Bench Journal server launcher.
+#
+# install.sh copies this file into "Bench Journal.app" (Contents/MacOS/bench-journal-server) and points the
+# LaunchAgent at it. macOS names a background item after the app bundle that contains its program, so the server
+# then appears in System Settings > General > Login Items as "Bench Journal" instead of "python".
+#
+# usage: bench-journal-server /path/to/python /path/to/server/app.py
+[ $# -ge 2 ] || { echo "usage: $0 PYTHON APP.PY" >&2; exit 64; }
+exec "$@"

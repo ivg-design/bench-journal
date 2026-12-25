@@ -1,0 +1,10 @@
+{
+  "name": "bench-journal-browser-tests",
+  "private": true,
+  "license": "MIT",
+  "description": "Headless-browser test dependencies for Bench Journal",
+  "type": "commonjs",
+  "dependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}
