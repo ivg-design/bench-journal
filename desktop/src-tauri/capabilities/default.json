@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bench-server",
+  "description": "IPC for the Bench Journal pages served by the local server (pop-out windows, window snapshots).",
+  "windows": [
+    "main",
+    "solo-*"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8787/*",
+      "http://127.0.0.1:8787"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "allow-popout",
+    "allow-close-popout",
+    "allow-snapshot"
+  ]
+}

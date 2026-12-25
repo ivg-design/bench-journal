@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Bench Journal shows the bench microscope (a USB/HDMI capture camera) and saves snapshots and recordings to your bench sessions.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Bench Journal records microscope video; the microphone is not used unless a recording asks for audio.</string>
+</dict>
+</plist>

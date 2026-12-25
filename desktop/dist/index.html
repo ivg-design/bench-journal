@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Bench Journal</title>
+<style>
+html,body{margin:0;height:100%;background:#0d0f12;color:#c9cfd8;font:14px -apple-system,sans-serif}
+.w{height:100%;display:grid;grid-template-columns:1fr 1.2fr;align-items:center}
+.l{padding:0 48px;justify-self:end}
+.l img{width:168px;height:168px}
+.r{padding:0 48px}
+h1{font-size:22px;letter-spacing:-.01em;margin:0 0 8px;color:#eef1f5;font-weight:650}
+#s{font:13px ui-monospace,Menlo,monospace;color:#8d96a3;min-height:40px;white-space:pre-wrap}
+.bar{height:2px;width:240px;background:#1d2229;margin-top:16px;overflow:hidden}
+.bar i{display:block;height:100%;width:30%;background:#e3a03a;animation:m 1.4s ease-in-out infinite}
+@keyframes m{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+</style></head><body><div class="w"><div class="l"><img src="icon.png" alt=""></div>
+<div class="r"><h1>Bench Journal</h1><div id="s">Looking for the server on 127.0.0.1:8787…</div><div class="bar"><i></i></div></div></div>
+<script>window.setStatus = (t) => { document.getElementById('s').textContent = t; };</script>
+</body></html>
