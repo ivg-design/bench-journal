@@ -1,0 +1,999 @@
+#!/usr/bin/env python3
+"""benchctl — one CLI for the bench, through the Bench Journal server (http://127.0.0.1:8787).
+
+Every command goes through the server API, so every action is guarded there and lands in the session
+timeline with --author. Exit status: 0 ok, 1 refused/error, 2 usage, 3 server not reachable.
+See docs/CLI.md.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+URL = os.environ.get("BENCH_URL", "http://127.0.0.1:8787")
+
+
+class Out:
+    json = False
+
+
+def http(method, path, body=None, raw=False):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(URL + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json", "X-Author": ARGS.author})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            payload = r.read()
+            if raw:
+                return r.status, payload, dict(r.headers)
+            return json.loads(payload or b"{}")
+    except urllib.error.HTTPError as e:
+        payload = e.read()
+        if raw:
+            return e.code, payload, dict(e.headers)
+        try:
+            return json.loads(payload)
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": f"http_{e.code}", "message": payload.decode(errors="replace")[:300]}
+    except (urllib.error.URLError, ConnectionError, OSError) as e:
+        emit({"ok": False, "error": "server_not_running", "message": f"cannot reach {URL}: {e}. Start it: launchctl kickstart gui/$(id -u)/com.ivgdesign.bench-journal"}, code=3)
+
+
+def emit(r, text=None, code=1):
+    refused = isinstance(r, dict) and r.get("ok") is False
+    if Out.json:
+        print(json.dumps(r, ensure_ascii=False, default=str))
+    elif refused:
+        print(f"refused: {r.get('error')}: {r.get('message')}", file=sys.stderr)
+    elif text is None:
+        print(json.dumps(r, indent=1, ensure_ascii=False, default=str))
+    else:
+        print(text)
+    if refused:
+        sys.exit(code)
+
+
+def post(path, body=None):
+    b = dict(body or {})
+    b.setdefault("author", ARGS.author)
+    return http("POST", path, b)
+
+
+def get(path):
+    return http("GET", path)
+
+
+def fail(code, msg):
+    emit({"ok": False, "error": code, "message": msg})
+
+
+# ---------------------------------------------------------------------------- formatting
+def fmt_status(s):
+    d, o = s.get("dps") or {}, s.get("o2") or {}
+    lines = []
+    if d.get("connected"):
+        st = d["status"]
+        lines.append(f"DPS-150  {'EMULATOR' if st.get('emulator') else st.get('port')}  {d.get('link', {}).get('mode')}  "
+                     f"Vout {st['vout']} V  Iout {st['iout']} A  set {st['vset']} V / {st['iset']} A  {st['mode']}  output {st['output']}  prot {st['protection']}")
+    else:
+        lk = d.get("link") or {}
+        lines.append(f"DPS-150  not connected ({lk.get('mode')}): {d.get('error')}: {d.get('message')}" + (f"  held by {lk['held_by']}" if lk.get("held_by") else ""))
+    if o.get("connected"):
+        st = o["status"]
+        m = st.get("dmm") or {}
+        lines.append(f"2C23T    {st.get('port')}  {o.get('link', {}).get('mode')}  mode {st.get('mode')}  DMM {m.get('function')} {m.get('value')} {m.get('unit')}"
+                     f"  control {'ON' if s.get('o2_control') else 'off'}")
+    else:
+        lk = o.get("link") or {}
+        lines.append(f"2C23T    not connected ({lk.get('mode')}): {o.get('error')}: {o.get('message')}" + (f"  held by {lk['held_by']}" if lk.get("held_by") else ""))
+    fr = s.get("frame") or {}
+    lines.append(f"Scope    {'camera ' + str(fr.get('w')) + '×' + str(fr.get('h')) + ' ' + str(fr.get('camera')) if fr.get('w') else 'no live camera'}  tabs with camera: {s.get('camera_tabs')}")
+    se = s.get("session")
+    lines.append(f"Session  {se['id'] + ' (' + str(se['counts']['events']) + ' events)' if se else 'none'}")
+    return "\n".join(lines)
+
+
+def parse_points(text):
+    pts = []
+    for tok in re.split(r"\s+|;", text.strip()):
+        if not tok:
+            continue
+        x, y = tok.split(",")
+        pts.append([float(x), float(y)])
+    return pts
+
+
+def parse_t(v, chart):
+    """t for chart markers: epoch seconds, 'now', 'now-30s', 'now-2m', HH:MM:SS (today); scope: seconds, or 1.2ms / 500us."""
+    v = str(v).strip()
+    if chart == "scope":
+        m = re.fullmatch(r"(-?[\d.]+)\s*(s|ms|us|µs|ns)?", v)
+        if not m:
+            raise ValueError(f"scope t: {v}")
+        return float(m.group(1)) * {"s": 1, None: 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}[m.group(2)]
+    if v == "now":
+        return time.time()
+    m = re.fullmatch(r"now-([\d.]+)(s|m|h)", v)
+    if m:
+        return time.time() - float(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)]
+    m = re.fullmatch(r"(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?", v)
+    if m:
+        lt = time.localtime()
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(m.group(1)), int(m.group(2)), 0, 0, 0, -1)) + float(m.group(3) or 0)
+    return float(v)
+
+
+# ---------------------------------------------------------------------------- commands
+def cursor_cmd(chart, op, a):
+    """set|get|off cursors on a chart; x in scope seconds (accepts 1.5ms) or time-chart epoch/now-30s; y in the trace's unit."""
+    if op == "get":
+        r = get(f"/api/chart/cursor?chart={chart}")
+    elif op == "off":
+        r = post("/api/chart/cursor", {"chart": chart, "mode": "off"})
+    elif op == "set":
+        body = {"chart": chart}
+        for k in ("x1", "x2"):
+            v = getattr(a, k, None)
+            if v is not None:
+                body[k] = parse_t(v, chart)
+        for k in ("y1", "y2"):
+            v = getattr(a, k, None)
+            if v is not None:
+                body[k] = float(v)
+        if getattr(a, "ch", None):
+            body["ych"] = ("ch" + str(a.ch).lower().replace("ch", "")) if chart == "scope" else str(a.ch).upper()
+        if getattr(a, "cmode", None):
+            body["mode"] = a.cmode
+        r = post("/api/chart/cursor", body)
+    else:
+        fail("usage", "cursor set|get|off")
+    def tf(x):
+        if x is None:
+            return "—"
+        return f"{x * 1e3:.5g} ms" if chart == "scope" else time.strftime("%H:%M:%S", time.localtime(x)) + f".{int((x % 1) * 10)}"
+    lines = [f"{chart} cursors: {r.get('mode')}  (Y on {r.get('ych')})"]
+    if r.get("x1") is not None or r.get("x2") is not None:
+        lines.append(f"  X1 {tf(r.get('x1'))}   X2 {tf(r.get('x2'))}   Δt {('%.5g ms' % (r['dt'] * 1e3)) if chart == 'scope' and r.get('dt') is not None else ('%.4g s' % r['dt'] if r.get('dt') is not None else '—')}   1/Δt {('%.5g Hz' % r['freq']) if r.get('freq') else '—'}")
+    if r.get("y1") is not None or r.get("y2") is not None:
+        lines.append(f"  Y1 {r.get('y1')}   Y2 {r.get('y2')}   ΔY {('%.5g' % r['dv']) if r.get('dv') is not None else '—'}")
+    if chart == "scope" and r.get("x1_values"):
+        lines.append(f"  at X1: CH1 {r['x1_values'].get('ch1')} V, CH2 {r['x1_values'].get('ch2')} V   at X2: CH1 {r['x2_values'].get('ch1')} V, CH2 {r['x2_values'].get('ch2')} V")
+    emit(r, "\n".join(lines))
+
+
+def view_cmd(chart, a):
+    body = {"chart": chart}
+    if a.reset:
+        body["reset"] = True
+    if getattr(a, "fit", False):
+        body["auto"] = True
+    if a.xrange:
+        x0, x1 = a.xrange.split("..")
+        body["xrange"] = [parse_t(x0, chart), parse_t(x1, chart)]
+    if a.yrange:
+        y0, y1 = a.yrange.split("..")
+        body["yrange"] = [float(y0), float(y1)]
+        if a.ch:
+            body["ch"] = ("ch" + str(a.ch).lower().replace("ch", "")) if chart == "scope" else str(a.ch).upper()
+    if len(body) == 1:
+        fail("usage", "view --xrange A..B | --yrange LO..HI [--ch N] | --fit | --reset")
+    r = post("/api/chart/view", body)
+    emit(r, f"{chart} view: {json.dumps({k: v for k, v in body.items() if k != 'chart'})} (display only, the instrument is unchanged)")
+
+
+def c_status(a):
+    s = get("/api/state")
+    emit(s, fmt_status(s))
+
+
+def c_dps(a):
+    op = a.op
+    if op == "status":
+        s = get("/api/state")["dps"]
+        emit(s, json.dumps(s.get("status") or s, indent=1))
+    elif op == "set":
+        if a.v is None and a.i is None:
+            fail("usage", "dps set --v V and/or --i I")
+        r = post("/api/dps/set", {k: v for k, v in (("v", a.v), ("i", a.i)) if v is not None})
+        emit(r, f"set → read-back {r.get('vset')} V / {r.get('iset')} A")
+    elif op == "presets":
+        st = (get("/api/state")["dps"].get("status") or {})
+        ps = st.get("presets") or []
+        emit({"ok": True, "presets": ps}, "\n".join(f"M{p['n']}  {p['v']} V  {p['i']} A" for p in ps) or "no presets read yet")
+    elif op == "preset":
+        if a.action == "save":
+            if len(a.args) != 3:
+                fail("usage", "dps preset save N V I")
+            n, v, i = int(a.args[0]), float(a.args[1]), float(a.args[2])
+            r = post("/api/dps/preset/save", {"n": n, "v": v, "i": i})
+            emit(r, f"M{n} saved: {v} V / {i} A")
+        elif a.action == "load":
+            n = int(a.args[0])
+            st = (get("/api/state")["dps"].get("status") or {})
+            p = next((p for p in st.get("presets") or [] if p["n"] == n), None)
+            if not p:
+                fail("no_preset", f"M{n} not read yet")
+            r = post("/api/dps/set", {"v": p["v"], "i": p["i"], "label": f"recall M{n}"})
+            emit(r, f"M{n} recalled → read-back {r.get('vset')} V / {r.get('iset')} A (output unchanged)")
+        else:
+            fail("usage", "dps preset save N V I | dps preset load N")
+    elif op == "protect":
+        if len(a.args) != 2:
+            fail("usage", "dps protect ovp|ocp|opp|otp|lvp VALUE")
+        r = post("/api/dps/protect", {"which": a.args[0], "value": float(a.args[1])})
+        emit(r, f"{a.args[0].upper()} → {a.args[1]}  ({json.dumps(r.get('protections'))})")
+    elif op == "protections":
+        st = (get("/api/state")["dps"].get("status") or {})
+        pr = {k: st.get(k) for k in ("ovp", "ocp", "opp", "otp", "lvp")}
+        emit({"ok": True, "protections": pr, "protection": st.get("protection")}, "  ".join(f"{k.upper()} {v}" for k, v in pr.items()) + f"   state {st.get('protection')}")
+    elif op == "metering":
+        r = post("/api/dps/metering", {"on": a.args[:1] == ["on"]})
+        emit(r, f"Ah/Wh counter {'on (reset)' if r.get('metering') else 'off'}  {r.get('ah')} Ah {r.get('wh')} Wh")
+    elif op == "device":
+        r = post("/api/dps/device", {"what": a.args[0], "value": int(a.args[1])})
+        emit(r, f"{a.args[0]} → {a.args[1]}")
+    elif op == "on":
+        if not a.yes_output_on:
+            fail("needs_flag", "switching the output ON needs --yes-output-on (two-step: fresh read-back, then ON)")
+        p = post("/api/dps/prepare_on", {})
+        if not p.get("ok"):
+            emit(p)
+        st = p["status"]
+        if not st.get("emulator"):
+            print(f"WARNING: REAL SUPPLY {st.get('port')}: Vset {st['vset']} V, Iset {st['iset']} A", file=sys.stderr)
+        r = post("/api/dps/on", {"token": p["token"]})
+        emit(r, f"output ON at {r.get('vset')} V / {r.get('iset')} A ({'emulator' if st.get('emulator') else st.get('port')})")
+    elif op == "off":
+        r = post("/api/dps/off", {})
+        emit(r, "output OFF")
+    elif op in ("connect", "release"):
+        r = post(f"/api/dps/link/{op}", {"port": a.port} if a.port else {})
+        emit(r, f"{op}: {'ok' if r.get('ok') else r.get('error')} {r.get('port') or ''} {r.get('message') or ''}".strip())
+    elif op == "link":
+        body = {}
+        if a.backend:
+            body["backend"] = a.backend
+        if a.auto is not None:
+            body["auto_connect"] = a.auto == "on"
+        if a.panel_free is not None:
+            body["panel_free"] = a.panel_free == "on"
+        r = post("/api/dps/link/settings", body)
+        emit(r, json.dumps(r.get("settings")))
+
+
+def scope_label(lbl, volts=False):
+    """The device's own label (1M, 500U, 50N, 2S; 500M, 1V) as text with a unit."""
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([NUMSV])", str(lbl or "").strip(), re.I)
+    if not m:
+        return str(lbl) if lbl else "?"
+    u = m.group(2).upper()
+    return f"{m.group(1)} " + ({"M": "mV", "V": "V"}.get(u, u) if volts else {"N": "ns", "U": "µs", "M": "ms", "S": "s"}.get(u, u))
+
+
+def c_meter(a):
+    op, args = a.op, a.args
+    if op == "status":
+        s = get("/api/state")["o2"]
+        emit(s, json.dumps(s.get("status") or s, indent=1))
+    elif op == "control":
+        r = post("/api/o2/control", {"enabled": args[:1] == ["on"]})
+        emit(r, f"2C23T control {'ON' if r.get('enabled') else 'off (read-only)'}")
+    elif op == "mode":
+        r = post("/api/o2/mode", {"mode": args[0]})
+        emit(r, f"mode → {r.get('mode')}")
+    elif op == "dmm":
+        what = args[0] if args else "read"
+        if what == "read":
+            m = (get("/api/state")["o2"].get("status") or {}).get("dmm") or {}
+            emit({"ok": True, "dmm": m}, f"{m.get('function')} {m.get('value')} {m.get('unit')}")
+        elif what == "range":
+            fail("unsupported", "the OpenScope firmware ranges automatically: there is no manual range command (use 'meter dmm func AUTO' for auto-detect)")
+        elif what in ("func", "hold", "rel"):
+            r = post("/api/o2/dmm", {"what": what, "value": args[1] if len(args) > 1 else "toggle"})
+            emit(r, f"DMM {what} → {args[1] if len(args) > 1 else 'toggle'}  {json.dumps(r.get('dmm_state') or r.get('func'))}")
+        else:
+            fail("usage", "meter dmm read | func FUNC | hold 1|0|toggle | rel 1|0|toggle | range")
+    elif op == "scope" and args[:1] == ["cursor"]:
+        cursor_cmd("scope", args[1] if len(args) > 1 else "get", a)
+    elif op == "scope" and args[:1] == ["view"]:
+        view_cmd("scope", a)
+    elif op == "scope" and args[:1] == ["measure"]:
+        r = get("/api/o2/measure")
+        if not r.get("ok"):
+            emit(r)
+        lines = []
+        def f(x, unit, scale=1, fmt="{:.4g}"):
+            return "—" if x is None else (fmt.format(x * scale) + " " + unit)
+        for ch in ("ch1", "ch2"):
+            b = r["measure"].get(ch) or {}
+            if not b.get("enabled"):
+                lines.append(f"{ch.upper()}  off"); continue
+            c, fw = b.get("calc") or {}, b.get("fw") or {}
+            lines.append(f"{ch.upper()}  {b.get('vdiv')}/div {b.get('coupling') or ''}   (calc from {c.get('n')} samples, {c.get('cycles')} cycles; fw = firmware $SCOPE)")
+            lines.append(f"  Vpp  {f(c.get('vpp'), 'V'):>12}   fw {f(fw.get('vpp'), 'V')}")
+            lines.append(f"  Vrms {f(c.get('vrms'), 'V'):>12}   Vavg {f(c.get('vavg'), 'V')}   Vmax {f(c.get('vmax'), 'V')}   Vmin {f(c.get('vmin'), 'V')}")
+            lines.append(f"  Freq {f(c.get('freq'), 'Hz'):>12}   fw {f(fw.get('freq'), 'Hz')}   Period {f(c.get('period'), 'ms', 1e3)}")
+            lines.append(f"  Duty {f(c.get('duty_pos'), '%', 1, '{:.1f}'):>12} +   {f(c.get('duty_neg'), '%', 1, '{:.1f}')} −   Rise {f(c.get('rise'), 'µs', 1e6)}   Fall {f(c.get('fall'), 'µs', 1e6)}")
+        emit(r, "\n".join(lines) + f"\n(frame age {r.get('age_s')} s)")
+    elif op == "scope":
+        what = args[0]
+        body = {"what": what}
+        if what in ("run", "stop", "single", "auto"):
+            pass
+        elif what == "tb":          # + | - (one step) or a value such as 1ms: the server steps the device to it
+            body["value"] = args[1]
+        elif what == "vdiv":
+            body["ch"] = int(args[1]); body["value"] = args[2]
+        elif what == "coup":
+            body["ch"] = int(args[1]); body["value"] = {"ac": 0, "dc": 1}.get(args[2].lower(), args[2])
+        elif what == "ch":
+            body["ch"] = int(args[1]); body["value"] = {"on": 1, "off": 0}.get(args[2].lower(), args[2])
+        elif what == "trig":
+            for k in ("mode", "src", "edge", "level"):
+                v = getattr(a, k, None)
+                if v is not None:
+                    body[k] = {"auto": 0, "normal": 1, "norm": 1, "single": 2, "free": 3, "rise": 0, "rising": 0, "fall": 1, "falling": 1}.get(str(v).lower(), int(v) if str(v).isdigit() else v)
+        else:
+            fail("usage", "meter scope run|stop|single|auto | tb +|-|VALUE (1ms) | vdiv CH +|-|VALUE (500mV) | coup CH ac|dc | ch CH on|off | trig [--mode] [--src] [--edge] [--level]")
+        r = post("/api/o2/scope", body)
+        ss = r.get("scope_state") or {}
+        lb = r.get("settings") or {}
+        emit(r, f"scope {' '.join(args)} → TB {scope_label(lb.get('timebase'))}, CH1 {scope_label(lb.get('ch1_vdiv'), True)}/div, CH2 {scope_label(lb.get('ch2_vdiv'), True)}/div, "
+                + (f"{r['steps']} step(s), " if r.get("steps") is not None else "") +
+                f"trig mode {ss.get('trigMode')} src {ss.get('trigSrc')} edge {ss.get('trigEdge')} level {ss.get('trigLevel')}, {'running' if ss.get('running') else 'stopped'}")
+    elif op == "gen":
+        what = args[0] if args else "state"
+        body = {"action": what}
+        if len(args) > 1:
+            body["value"] = args[1]
+        if what == "offset":
+            fail("unsupported", "the OpenScope firmware has no generator offset command")
+        r = post("/api/o2/gen", body)
+        g = r.get("gen") or {}
+        emit(r, f"generator {'RUN' if g.get('running') else 'stopped'} {g.get('wave_name')} {g.get('freq_hz')} Hz {g.get('amp_v')} V")
+    elif op == "capture":
+        r = post("/api/o2/capture", {"label": a.label})
+        emit(r, f"captured {r.get('png')} + {r.get('csv')}")
+    elif op in ("connect", "release"):
+        r = post(f"/api/o2/link/{op}", {"port": a.port} if a.port else {})
+        emit(r, f"{op}: {'ok' if r.get('ok') else r.get('error')} {r.get('port') or ''} {r.get('message') or ''}".strip())
+    elif op == "link":
+        body = {}
+        if a.backend:
+            body["backend"] = a.backend
+        if a.auto is not None:
+            body["auto_connect"] = a.auto == "on"
+        r = post("/api/o2/link/settings", body)
+        emit(r, json.dumps(r.get("settings")))
+
+
+def usage(msg):
+    if Out.json:
+        print(json.dumps({"ok": False, "error": "usage", "message": msg}))
+    else:
+        print(f"benchctl: usage: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def parse_xy(v, name):
+    try:
+        x, y = str(v).replace(";", ",").split(",")
+        return [float(x), float(y)]
+    except (ValueError, AttributeError):
+        usage(f"{name} must be x,y (got {v!r})")
+
+
+def fmt_scale(c):
+    v = (c or {}).get("mm_per_px") or 0
+    return f"{v * 1000:.4f} µm/px" if v < 0.1 else f"{v:.5f} mm/px"
+
+
+def fmt_cal(c, active=None):
+    fl = [f for f in c.get("flags", [])]
+    return (f"{'*' if c['id'] == active else ' '} {c['id']}  {c.get('name') or c.get('optics')}  {c.get('method')}"
+            f"{'+dist' if c.get('distortion') else ''}/{c['model']['kind']}  {c['w']}×{c['h']}  {fmt_scale(c)}  "
+            f"±{c.get('rel_err_pct', 0):.2f} %  {c.get('age_days', 0):.1f} d" + (f"  [{', '.join(fl)}]" if fl else "") + f"  {c.get('camera')}")
+
+
+CAL_USAGE = ("scope calibrate grid --pattern checker|dots --cols N --rows N --pitch MM [--plane] [--distortion] [--name N] | "
+             "scope calibrate ruler --p1 x,y --p2 x,y --pitch MM [--p1b x,y --p2b x,y] [--band PX] [--units px|norm] [--name N] | "
+             "scope calibrate two-point --p1 x,y --p2 x,y (--length MM | --preset NAME) [--repeat 'x,y x,y' ...] [--snap] [--units px|norm] [--name N]")
+CALN_USAGE = ("scope calibration list | use ID|none | show ID | check --p1 x,y --p2 x,y --true MM [--id ID] [--tol PCT] | "
+              "correct ID --factor F | delete ID | recompute [--all | --ids ID,ID] [--id CAL] | presets  (alias: scope cal …)")
+
+
+def c_calibrate(a, args):
+    what = args[0] if args else None
+    units = a.units or "px"
+    if what == "grid":
+        if not (a.cols and a.rows and a.pitch):
+            usage("scope calibrate grid --pattern checker|dots --cols N --rows N --pitch MM [--plane] [--distortion] [--name N]")
+        body = {"pattern": a.pattern or "checker", "cols": a.cols, "rows": a.rows, "pitch_mm": a.pitch,
+                "model": "plane" if a.plane else "scale", "distortion": bool(a.distortion), "name": a.name}
+        r = post("/api/scope/calibrate/grid", body)
+        c = r.get("calibration") or {}
+        emit(r, f"calibration {c.get('id')} {c.get('name')}: {fmt_scale(c)} ±{c.get('rel_err_pct', 0):.2f} %  "
+                f"{r.get('n_points')} points, rms {r.get('rms_um')} µm (max {r.get('max_um')})"
+                + "".join(f"\n  warning: {w}" for w in r.get("warnings", [])))
+    elif what == "ruler":
+        if not (a.p1 and a.p2 and a.pitch):
+            usage("scope calibrate ruler --p1 x,y --p2 x,y --pitch MM [--p1b x,y --p2b x,y] [--band PX] [--units px|norm] [--name N]")
+        body = {"p1": parse_xy(a.p1, "--p1"), "p2": parse_xy(a.p2, "--p2"), "units": units, "pitch_mm": a.pitch, "name": a.name}
+        if a.band:
+            body["band_px"] = a.band
+        if a.p1b or a.p2b:
+            body.update(p1b=parse_xy(a.p1b, "--p1b"), p2b=parse_xy(a.p2b, "--p2b"))
+        r = post("/api/scope/calibrate/ruler", body)
+        c = r.get("calibration") or {}
+        runs = "  ".join(f"run {i + 1}: {x['n_ticks']} ticks, spread {x['spread_pct']:.3f} %, tilt {x['tilt_deg']:.2f}°" for i, x in enumerate(r.get("runs", [])))
+        emit(r, f"calibration {c.get('id')} {c.get('name')}: {fmt_scale(c)} ±{c.get('rel_err_pct', 0):.2f} %  {runs}"
+                + "".join(f"\n  warning: {w}" for w in r.get("warnings", [])))
+    elif what in ("two-point", "two_point", "twopoint"):
+        if not (a.p1 and a.p2) or (a.length is None) == (a.preset is None):
+            usage("scope calibrate two-point --p1 x,y --p2 x,y (--length MM | --preset NAME) [--repeat 'x,y x,y' ...] [--snap] [--units px|norm] [--name N]")
+        body = {"p1": parse_xy(a.p1, "--p1"), "p2": parse_xy(a.p2, "--p2"), "units": units, "snap": bool(a.snap), "name": a.name}
+        if a.preset:
+            body["preset"] = a.preset
+        else:
+            body["length_mm"] = a.length / 1000.0 if a.unit == "um" else a.length
+        reps = []
+        for rp in a.repeat or []:
+            pts = parse_points(rp)
+            if len(pts) != 2:
+                usage("--repeat takes two points: 'x,y x,y'")
+            reps.append(pts)
+        if reps:
+            body["repeats"] = reps
+        r = post("/api/scope/calibrate/two-point", body)
+        c = r.get("calibration") or {}
+        emit(r, f"calibration {c.get('id')} {c.get('name')}: {fmt_scale(c)} ±{c.get('rel_err_pct', 0):.2f} %  {r.get('n')} pick(s)"
+                + (f", spread {r.get('spread_pct'):.3f} %" if r.get("n", 1) > 1 else "") + (" (snapped)" if r.get("snapped") else "")
+                + (f"  [{', '.join(c.get('flags', []))}]" if c.get("flags") else "")
+                + "".join(f"\n  warning: {w}" for w in r.get("warnings", [])))
+    else:
+        usage(CAL_USAGE)
+
+
+def c_calibration(a, args):
+    what = args[0] if args else "list"
+    if what == "list":
+        r = get("/api/scope/calibrations")
+        lines = [fmt_cal(c, r.get("active")) for c in r.get("items", [])]
+        lines.append(f"active: {(r.get('resolved') or {}).get('id') or r.get('active')}" + (f"  WARNING: {r['warning']}" if r.get("warning") else ""))
+        emit(r, "\n".join(lines))
+    elif what == "use":
+        if len(args) < 2:
+            usage("scope calibration use ID|none")
+        r = post("/api/scope/calibration/use", {"id": None if args[1] == "none" else args[1]})
+        emit(r, f"active calibration {r.get('active')}" + (f"  [{', '.join(r['flags'])}]" if r.get("flags") else "")
+             + (f"  WARNING: {r['warning']}" if r.get("warning") else ""))
+    elif what == "none":
+        r = post("/api/scope/calibration/use", {"id": None})
+        emit(r, "active calibration none")
+    elif what == "show":
+        if len(args) < 2:
+            usage("scope calibration show ID")
+        r = get(f"/api/scope/calibration/{args[1]}")
+        c = r.get("calibration") or {}
+        lc = c.get("last_check")
+        emit(r, "\n".join([fmt_cal(c, c.get("id") if c.get("active") else None),
+                           f"  model {json.dumps(c.get('model'))}", f"  distortion {json.dumps(c.get('distortion'))}",
+                           f"  target {json.dumps(c.get('target'))}  rms {c.get('rms_um')} µm  max {c.get('max_um')} µm  n {c.get('n_points')}",
+                           f"  created {c.get('created')} by {c.get('author')}  fits the live camera: {c.get('compatible')} ({c.get('compatible_reason')})",
+                           f"  last check: " + (f"{'PASS' if lc['pass'] else 'FAIL'} {lc['error_pct']:+.3f} % ({lc['measured_mm']:.4f} vs {lc['true_mm']} mm)" if lc else "none")]))
+    elif what == "check":
+        if not (a.p1 and a.p2 and a.true is not None):
+            usage("scope calibration check --p1 x,y --p2 x,y --true MM [--id ID] [--tol PCT] [--units px|norm]")
+        body = {"p1": parse_xy(a.p1, "--p1"), "p2": parse_xy(a.p2, "--p2"), "units": a.units or "px", "true_mm": a.true}
+        if a.id:
+            body["id"] = a.id
+        if a.tol is not None:
+            body["tol_pct"] = a.tol
+        r = post("/api/scope/calibration/check", body)
+        k = r.get("check") or {}
+        emit(r, f"{'PASS' if k.get('pass') else 'FAIL'}  measured {k.get('measured_mm', 0):.4f} mm ± {(k.get('uncertainty_mm') or 0) * 1000:.1f} µm "
+                f"vs {k.get('true_mm')} mm true: error {k.get('error_pct', 0):+.3f} % (tol ±{k.get('tol_pct')} %)"
+                + (f"\n  {k['suggestion']}" if k.get("suggestion") else ""))
+        if r.get("ok") and not k.get("pass"):
+            sys.exit(1)
+    elif what == "correct":
+        if len(args) < 2 or a.factor is None:
+            usage("scope calibration correct ID --factor F")
+        r = post("/api/scope/calibration/correct", {"id": args[1], "factor": a.factor, "name": a.name})
+        c = r.get("calibration") or {}
+        emit(r, f"new calibration {c.get('id')} {c.get('name')}: {fmt_scale(c)} (from {c.get('corrected_from')} × {a.factor})")
+    elif what == "delete":
+        if len(args) < 2:
+            usage("scope calibration delete ID")
+        r = http("DELETE", f"/api/scope/calibrations/{args[1]}")
+        emit(r, f"deleted {args[1]}")
+    elif what == "recompute":
+        body = {"all": True} if a.all or not a.ids else {"ids": [x for x in a.ids.split(",") if x]}
+        if a.id:
+            body["calibration_id"] = a.id
+        r = post("/api/scope/calibration/recompute", body)
+        lines = [f"{c['id']}  {c.get('label') or c['kind']}: {c.get('before') or '—'} → {c['after']}" for c in r.get("changes", [])]
+        lines += [f"{e['id']}  skipped: {e['error']}" for e in r.get("errors", [])]
+        lines.append(f"recomputed {len(r.get('changes', []))} with {r.get('calibration_id')} (previous values kept)")
+        emit(r, "\n".join(lines))
+    elif what == "presets":
+        r = get("/api/scope/calibration/presets")
+        emit(r, "\n".join(f"{p['name']:<16} {p['mm']:>8g} mm  {p['label']}  (rough)" for p in r.get("items", [])))
+    elif what == "add":                                     # the original one-length calibration
+        body = {"length": a.length, "unit": a.unit, "optics": a.optics or a.name}
+        if a.points:
+            body["points"] = parse_points(a.points); body["units"] = a.units or "norm"
+        elif a.px:
+            body["px_length"] = a.px
+        else:
+            usage("scope cal add --points 'x,y x,y' [--units px|norm] --length L [--unit mm|um] [--optics LABEL]  (or --px PIXELS)")
+        r = post("/api/scope/calibrations", body)
+        c = r.get("calibration") or {}
+        emit(r, f"calibration {c.get('id')}: {c.get('px_per_mm', 0):.3f} px/mm ({c.get('optics')} @ {c.get('w')}×{c.get('h')})")
+    else:
+        usage(CALN_USAGE)
+
+
+def c_scope(a):
+    op, args = a.op, a.args
+    if a.units is None:
+        a.units = "px" if op in ("calibrate", "calibration", "cal") and args[:1] != ["add"] else "norm"
+    if op == "calibrate":
+        return c_calibrate(a, args)
+    if op in ("calibration", "cal"):
+        return c_calibration(a, args)
+    if op == "snapshot":
+        r = post("/api/snapshot", {"label": a.label})
+        emit(r, f"snapshot {r.get('file')}")
+    elif op == "record":
+        r = post("/api/record", {"action": args[0]})
+        emit(r, f"record {args[0]} sent")
+    elif op == "camera":
+        r = post("/api/camera", {"action": args[0], "shell": a.shell})
+        emit(r, f"camera {args[0]} → {r.get('sent_to')} window(s)")
+    elif op == "overlay":
+        what = args[0] if args else "list"
+        if what == "add":
+            kind = args[1]
+            body = {"kind": kind, "points": parse_points(a.points), "units": a.units}
+            for k in ("color", "stroke", "label", "text", "ttl", "number"):
+                v = getattr(a, k)
+                if v is not None:
+                    body[k] = v
+            if a.blink:
+                body["blink"] = True
+            if a.focus:
+                body["focus"] = True
+            r = post("/api/scope/overlays", body)
+            o = r.get("overlay") or {}
+            emit(r, f"{o.get('id')}  {kind} by {o.get('author')}" + (f"  = {o['measure_text']}" if o.get("measure_text") else ""))
+        elif what in ("list", "measurements"):
+            r = get("/api/scope/overlays" + (f"?author={a.only}" if a.only else ""))
+            lines = [f"{o['id']}  {o['kind']:<9} {o['author']:<7} {o.get('measure_text') or '':<22} {o.get('label') or o.get('text') or ''}"
+                     + (f"  (expires in {o['expires'] - time.time():.0f} s)" if o.get("expires") else "") for o in r.get("items", [])]
+            lines = [f"{o['id']}  {o['kind']:<9} {o['author']:<7} {o.get('measure_text_u') or o.get('measure_text') or '':<32} {o.get('label') or o.get('text') or ''}"
+                     + (f"  (expires in {o['expires'] - time.time():.0f} s)" if o.get("expires") else "") for o in r.get("items", [])]
+            cal = r.get("calibration")
+            lines.append(f"calibration: {(cal.get('name') or cal.get('optics')) + ' ' + fmt_scale(cal) + ' ±' + format(cal.get('rel_err_pct', 0), '.2f') + ' %' if cal else 'none'}"
+                         + (f"  [{', '.join(cal['flags'])}]" if cal and cal.get("flags") else "")
+                         + (f"  WARNING: {r['calibration_warning']}" if r.get("calibration_warning") else ""))
+            emit(r, "\n".join(lines))
+        elif what == "move":
+            r = http("PATCH", f"/api/scope/overlays/{args[1]}", {"dx": a.dx, "dy": a.dy, "units": a.units, "log": True, "author": ARGS.author})
+            emit(r, f"moved {args[1]}")
+        elif what == "update":
+            body = {k: getattr(a, k) for k in ("color", "stroke", "label", "text", "ttl", "number") if getattr(a, k) is not None}
+            if a.points:
+                body["points"] = parse_points(a.points); body["units"] = a.units
+            if a.blink:
+                body["blink"] = True
+            body.update(log=True, author=ARGS.author)
+            r = http("PATCH", f"/api/scope/overlays/{args[1]}", body)
+            emit(r, f"updated {args[1]}" + (f" = {r['overlay']['measure_text']}" if r.get("overlay", {}).get("measure_text") else ""))
+        elif what == "delete":
+            r = http("DELETE", f"/api/scope/overlays/{args[1]}")
+            emit(r, f"deleted {args[1]}")
+        elif what == "clear":
+            body = {"agents_only": bool(a.agents)}
+            if a.only:
+                body["author_filter"] = a.only
+            r = post("/api/scope/overlays/clear", body)
+            emit(r, f"cleared {len(r.get('cleared', []))}")
+        else:
+            fail("usage", "scope overlay add KIND --points ... | list | move ID --dx --dy | update ID ... | delete ID | clear [--only AUTHOR | --agents]")
+    elif op == "frame":
+        st, data, hdr = http("POST", "/api/scope/frame", {"with_overlays": bool(a.with_overlays), "author": ARGS.author}, raw=True)
+        if not data.startswith(b"\x89PNG"):
+            emit(json.loads(data or b'{"ok": false, "error": "no_frame"}'))
+        out = a.output or "frame.png"
+        with open(out, "wb") as f:
+            f.write(data)
+        meta = json.loads(hdr.get("X-Frame-Meta") or "{}")
+        cal = meta.get("calibration")
+        emit({"ok": True, "file": os.path.abspath(out), **meta},
+             f"{os.path.abspath(out)}  {meta.get('w')}×{meta.get('h')}  {meta.get('camera')}  calibration: "
+             + (f"{cal.get('name') or cal.get('optics')} {fmt_scale(cal)}" if cal else f"none ({meta.get('calibration_warning')})"))
+    elif op == "point":
+        r = post("/api/scope/point", {"x": a.x, "y": a.y, "units": a.units, "label": a.label, "ttl": a.ttl, "number": a.number})
+        o = r.get("overlay") or {}
+        emit(r, f"{o.get('id')} pin {o.get('number')} at {a.x},{a.y} {a.units}" + (" (followed: microscope focused)" if r.get("followed") else ""))
+    elif op == "follow":
+        r = post("/api/ui", {"follow_agent": args[:1] == ["on"]})
+        emit(r, f"follow agent {'on' if r.get('follow_agent') else 'off'}")
+
+
+def c_marker(a):
+    op, args = a.op, a.args
+    if op == "add":
+        chart = args[0]
+        body = {"chart": chart, "label": a.label}
+        if a.t is not None:
+            body["t"] = parse_t(a.t, chart)
+        r = post("/api/chart/marker", body)
+        m = r.get("marker") or {}
+        emit(r, f"{m.get('id')} {m.get('name')} on {chart}: {json.dumps(m.get('values'))}")
+    elif op == "list":
+        r = get("/api/chart/marks")
+        lines = [f"{m['id']} {m['name']:<4} {m['chart']:<5} t={m['t']:.6g} {json.dumps(m['values'])} {m.get('label') or ''} ({m['author']})" for m in r["markers"]]
+        lines += [f"{x['id']} range {x['chart']} {x['t0']:.6g}..{x['t1']:.6g} {x.get('label') or ''} ({x['author']})" for x in r["annotations"]]
+        lines += [f"{x['id']} level {x['chart']} y={x['y']:g} {x.get('label') or ''} ({x['author']})" for x in r["levels"]]
+        emit(r, "\n".join(lines) or "no markers")
+    elif op == "delete":
+        r = http("DELETE", f"/api/chart/marker/{args[0]}")
+        emit(r, f"deleted {args[0]}")
+    elif op == "delta":
+        r = get(f"/api/chart/delta?a={args[0]}&b={args[1]}")
+        emit(r, "  ".join(f"{k} {v:.6g}" for k, v in r.items() if isinstance(v, float)))
+    elif op == "level":
+        r = post("/api/chart/level", {"chart": args[0], "y": float(args[1]), "label": a.label})
+        emit(r, f"level {args[1]} on {args[0]}")
+
+
+def c_chart(a):
+    op, args = a.op, a.args
+    chart = args[0] if args else None
+    if op == "window":
+        r = post("/api/chart/view", {"chart": chart, "window": args[1]})
+        emit(r, f"{chart} window → {args[1]}")
+    elif op == "y":
+        y = "auto" if args[1] == "auto" else [float(args[1]), float(args[2])]
+        body = {"chart": chart, "y": y}
+        if a.trace:
+            body["trace"] = a.trace
+        r = post("/api/chart/view", body)
+        emit(r, f"{chart} Y → {y}")
+    elif op == "hold":
+        r = post("/api/chart/view", {"chart": chart, "hold": args[1] == "on"})
+        emit(r, f"{chart} hold {args[1]}")
+    elif op == "reset":
+        r = post("/api/chart/view", {"chart": chart, "reset": True})
+        emit(r, f"{chart} view reset")
+    elif op == "export":
+        body = {"chart": chart, "label": a.label}
+        if a.window:
+            body["window"] = a.window
+        if a.t0 is not None:
+            body["t0"] = parse_t(a.t0, chart)
+        if a.t1 is not None:
+            body["t1"] = parse_t(a.t1, chart)
+        r = post("/api/chart/export", body)
+        emit(r, f"{r.get('png')}\n{r.get('csv')}")
+    elif op == "cursor":
+        cursor_cmd(chart, args[1] if len(args) > 1 else "get", a)
+    elif op == "view":
+        view_cmd(chart, a)
+    elif op == "annotate":
+        if not a.range or ".." not in a.range:
+            fail("usage", "chart annotate CHART --range T0..T1 --label TEXT")
+        t0, t1 = (parse_t(x, chart) for x in a.range.split(".."))
+        r = post("/api/chart/annotate", {"chart": chart, "t0": t0, "t1": t1, "label": a.label})
+        emit(r, f"{(r.get('annotation') or {}).get('id')} range on {chart}")
+
+
+def parse_pips(spec):
+    """'cam:br:30%,dps:tr' → [{'src': 'cam', 'corner': 'br', 'w': 0.3}, {'src': 'dps', 'corner': 'tr'}]"""
+    alias = {"microscope": "cam", "camera": "cam", "scope": "scope", "dps": "dps", "dmm": "dmm", "meter": "dmm"}
+    out = []
+    for item in [x for x in (spec or "").split(",") if x.strip()]:
+        parts = item.strip().split(":")
+        p = {"src": alias.get(parts[0].lower(), parts[0].lower())}
+        for q in parts[1:]:
+            q = q.strip().lower()
+            if q in ("tl", "tr", "bl", "br"):
+                p["corner"] = q
+            elif q.endswith("%"):
+                p["w"] = float(q[:-1]) / 100
+            elif q.startswith("op"):
+                p["opacity"] = float(q[2:].lstrip("=")) / (100 if float(q[2:].lstrip("=")) > 1 else 1)
+        p.setdefault("corner", "br")
+        out.append(p)
+    return out
+
+
+def fmt_pips(pips):
+    return ", ".join(f"{p['src']}:{p.get('corner', 'xy')}:{round(p['w'] * 100)}%" for p in pips) or "none"
+
+
+def c_view(a):
+    op, args = a.op, a.args
+    alias = {"microscope": "cam", "camera": "cam", "meter": "dmm"}
+    if op == "layout":
+        if args[:1] == ["get"] or not args:
+            r = get("/api/view/layout")
+            cur = r.get("current") or {}
+            emit(r, f"main {cur.get('main')}  pips {fmt_pips(cur.get('pips', []))}  label {cur.get('label') or '—'}")
+        elif args[0] == "set":
+            body = {}
+            if a.main:
+                body["main"] = alias.get(a.main, a.main)
+            if a.pip is not None:
+                body["pips"] = parse_pips(a.pip)
+            if a.label is not None:
+                body["label"] = a.label
+            body["show"] = bool(a.show)
+            r = post("/api/view/layout", body)
+            lay = r.get("layout") or {}
+            emit(r, f"layout: main {lay.get('main')}, pips {fmt_pips(lay.get('pips', []))}")
+        else:
+            fail("usage", "view layout get | set [--main SRC] [--pip SPEC] [--label TEXT] [--show]")
+    elif op == "preset":
+        act = args[0] if args else "list"
+        if act == "list":
+            r = get("/api/view/preset/list")
+            emit(r, "\n".join(f"{'*' if n == r.get('default') else ' '} {n}: main {p['main']}, pips {', '.join(q['src'] for q in p['pips']) or 'none'}" for n, p in r.get("presets", {}).items()))
+        elif act in ("save", "use", "default", "delete"):
+            name = " ".join(args[1:])
+            r = post(f"/api/view/preset/{act}", {"name": name, "default": bool(a.default)})
+            emit(r, f"preset {act}: {name}")
+        else:
+            fail("usage", "view preset list | save NAME [--default] | use NAME | default NAME | delete NAME")
+    elif op == "stats":
+        r = get("/api/view/stats")
+        emit(r, "\n".join(f"{w.get('shell')}: {w.get('fps')} fps (target {w.get('target')}{', reduced' if w.get('reduced') else ''}) {w.get('w')}×{w.get('h')} {w.get('mode')}{' REC' if w.get('recording') else ''}" for w in r.get("windows", [])) or "no window is rendering the composite")
+
+
+def c_snapshot(a):
+    if a.composite:
+        r = post("/api/view/composite", {"action": "snapshot", "label": a.label, "preset": a.preset})
+        emit(r, f"composite {r.get('file')}\n" + "\n".join(f"  {k}: {v}" for k, v in (r.get("files") or {}).items() if k != "composite"))
+    else:
+        r = post("/api/snapshot", {"label": a.label})
+        emit(r, f"snapshot {r.get('file')}")
+
+
+def c_record(a):
+    act = a.action
+    if a.composite:
+        r = post("/api/view/composite", {"action": "record_start" if act == "start" else "record_stop", "preset": a.preset, "clean_video": a.clean_video, "label": a.label})
+        emit(r, f"composite recording {act}: {r.get('file') or ''} {('(' + str(r.get('seconds')) + ' s)') if r.get('seconds') else ''}".strip())
+    else:
+        r = post("/api/record", {"action": act})
+        emit(r, f"microscope record {act} sent")
+
+
+def c_project(a):
+    op, args = a.op, a.args
+    if op == "create":
+        r = post("/api/project/create", {"name": " ".join(args)})
+    elif op == "use":
+        r = post("/api/project/use", {"slug": (args[0] if args and args[0] != "none" else None)})
+    else:
+        r = get("/api/project")
+    p = r.get("project")
+    if op == "list":
+        emit(r, "\n".join(f"{'*' if p and x['slug'] == p['slug'] else ' '} {x['slug']}  {x['name']}" for x in r.get("projects", [])) or "no projects")
+    else:
+        emit(r, (f"project {p['name']} ({p['slug']})\n  folder {p['folder']}\n  remote {(p['sync'].get('remote') or {}).get('url') or 'none (local commits only)'}\n"
+                 f"  credential {p['credential']['auth'] or 'none'}{' • ' + p['credential']['last4'] if p['credential'].get('last4') else ''}\n  sync {r['status']['state']} pending {r['status']['pending']}")
+             if p else "no active project (sessions go to the sessions folder root)")
+
+
+def c_sync(a):
+    op = a.op
+    if op == "status":
+        r = get("/api/sync/status")
+    elif op in ("now", "pause", "resume"):
+        r = post(f"/api/sync/{op}", {})
+    elif op == "config":
+        body = {}
+        if a.interval is not None:
+            body["interval"] = a.interval
+        inc = {}
+        for item in (a.include or "").split(","):
+            if item.strip():
+                inc[item.strip()] = True
+        for item in (a.exclude or "").split(","):
+            if item.strip():
+                inc[item.strip()] = False
+        if inc:
+            body["include"] = inc
+        if a.videos:
+            body["videos"] = a.videos == "on"
+        r = post("/api/sync/config", body) if body else get("/api/sync/status")
+    st = r.get("status") or {}
+    p = r.get("project") or {}
+    lc = r.get("last_commit") or {}
+    emit(r, f"{p.get('name') or 'no project'}: {st.get('state')}  pending {st.get('pending')}" + (f"  error: {st['error']}" if st.get("error") else "")
+         + (f"\n  last commit {lc.get('sha')} {lc.get('message')}" if lc else "")
+         + (f"\n  includes: {', '.join(k for k, v in (p.get('sync') or {}).get('include', {}).items() if v)}; every {(p.get('sync') or {}).get('interval')} s" if p else ""))
+
+
+def c_note(a):
+    r = post("/api/note", {"text": " ".join(a.text)})
+    emit(r, f"note logged at {(r.get('event') or {}).get('t')}")
+
+
+def c_session(a):
+    op = a.op
+    if op == "start":
+        r = post("/api/session/start", {"name": " ".join(a.args)})
+        emit(r, f"session {r.get('session', {}).get('folder')}")
+    elif op == "stop":
+        r = post("/api/session/stop", {})
+        emit(r, f"stopped {r.get('session', {}).get('folder')}")
+    elif op == "export":
+        r = post("/api/session/export", {"id": a.args[0]} if a.args else {})
+        emit(r, f"{r.get('md')}\n{r.get('html')}")
+    elif op == "list":
+        r = get("/api/sessions")
+        emit(r, "\n".join(f"{s['id']}  {s.get('counts', {}).get('events', '?')} events" for s in r.get("sessions", [])))
+    elif op == "events":
+        r = get("/api/events?limit=" + str(a.limit))
+        emit(r, "\n".join(f"{e['t'][11:19]} {e['type']:<13} {e.get('source', ''):<12} {e.get('text') or ''}" for e in r.get("events", [])))
+
+
+def c_checklist(a):
+    op, args = a.op, a.args
+    if op == "show":
+        r = get("/api/checklist")
+        st = (r.get("state") or {}).get("steps", {})
+        lines = []
+        for sec in r["definition"]["sections"]:
+            lines.append(f"== {sec['title']}")
+            for s in sec["steps"]:
+                ss = st.get(s["id"], {})
+                lines.append(f"  [{'x' if ss.get('done') else ' '}] {s['id']:<4} {s['title']}" + (f"  {ss['verdict'].upper()}" if ss.get("verdict") else "")
+                             + "".join(f"\n        {c['id']}: {(ss.get('checks') or {}).get(c['id'], {}).get('value', '—')} {c['unit']}  (expect {c.get('expect_text', '')})" for c in s.get("checks", [])))
+        emit(r, "\n".join(lines))
+    elif op == "reading":
+        step, check = args[0], args[1]
+        body = {"step": step, "check": check, "source": "live" if a.live else "manual"}
+        if not a.live:
+            body["value"] = a.value
+            if a.unit:
+                body["unit"] = a.unit
+        r = post("/api/checklist/reading", body)
+        c = r.get("check") or {}
+        emit(r, f"{step}.{check} = {c.get('value')} {c.get('unit')} → {c.get('verdict') or 'recorded'}")
+    elif op == "tick":
+        r = post("/api/checklist/step", {"step": args[0], "done": not a.undo})
+        emit(r, f"{args[0]} {'un-ticked' if a.undo else 'done'}")
+    elif op == "verdict":
+        r = post("/api/checklist/step", {"step": args[0], "verdict": None if args[1] == "clear" else args[1]})
+        emit(r, f"{args[0]} verdict {args[1]}")
+    elif op == "note":
+        r = post("/api/checklist/step", {"step": args[0], "note": " ".join(args[1:])})
+        emit(r, f"{args[0]} note saved")
+
+
+def build():
+    p = argparse.ArgumentParser(prog="benchctl", description="Bench Journal CLI (see docs/CLI.md)")
+    p.add_argument("--json", action="store_true", help="print the server's JSON reply")
+    p.add_argument("--author", default=os.environ.get("BENCH_AUTHOR", "agent"), help="who you are, as shown in the timeline (default agent)")
+    p.add_argument("--url", default=URL)
+    sp = p.add_subparsers(dest="group", required=True)
+    sp.add_parser("status").set_defaults(fn=c_status)
+
+    d = sp.add_parser("dps", help="DPS-150 supply")
+    d.add_argument("op", choices=["status", "set", "presets", "preset", "protect", "protections", "metering", "device", "on", "off", "connect", "release", "link"])
+    d.add_argument("action", nargs="?"); d.add_argument("args", nargs="*")
+    d.add_argument("--v", type=float); d.add_argument("--i", type=float)
+    d.add_argument("--yes-output-on", action="store_true", help="required for `dps on`")
+    d.add_argument("--port"); d.add_argument("--backend", choices=["direct", "bridge"]); d.add_argument("--auto", choices=["on", "off"]); d.add_argument("--panel-free", choices=["on", "off"])
+    d.set_defaults(fn=c_dps)
+
+    m = sp.add_parser("meter", help="2C23T scope / meter / generator")
+    m.add_argument("op", choices=["status", "control", "mode", "dmm", "scope", "gen", "capture", "connect", "release", "link"])
+    m.add_argument("args", nargs="*")
+    for k in ("mode", "src", "edge", "level"):
+        m.add_argument(f"--{k}")
+    for k in ("x1", "x2", "y1", "y2", "ch", "xrange", "yrange"):
+        m.add_argument(f"--{k}")
+    m.add_argument("--cmode", choices=["off", "x", "y", "xy"], help="cursor mode for `scope cursor set`")
+    m.add_argument("--reset", action="store_true"); m.add_argument("--fit", action="store_true", help="view: fit both channels")
+    m.add_argument("--label"); m.add_argument("--port"); m.add_argument("--backend", choices=["direct", "bridge"]); m.add_argument("--auto", choices=["on", "off"])
+    m.set_defaults(fn=c_meter)
+
+    s = sp.add_parser("scope", help="microscope: camera, overlays, calibration",
+                      description="microscope. Calibration: " + CAL_USAGE + " || " + CALN_USAGE
+                      + ". Points for calibrate/calibration are source px unless --units norm.")
+    s.add_argument("op", choices=["snapshot", "record", "camera", "cal", "calibrate", "calibration", "overlay", "frame", "point", "follow"])
+    s.add_argument("args", nargs="*")
+    s.add_argument("--label"); s.add_argument("--text"); s.add_argument("--points")
+    s.add_argument("--units", default=None, choices=["norm", "px", "mm"], help="default norm (calibrate/calibration: px)")
+    s.add_argument("--pattern", choices=["checker", "dots"]); s.add_argument("--cols", type=int); s.add_argument("--rows", type=int)
+    s.add_argument("--pitch", type=float, help="grid / ruler pitch in mm"); s.add_argument("--plane", action="store_true", help="grid: plane (perspective) model")
+    s.add_argument("--distortion", action="store_true", help="grid: estimate lens distortion"); s.add_argument("--name", help="calibration name")
+    s.add_argument("--p1"); s.add_argument("--p2"); s.add_argument("--p1b"); s.add_argument("--p2b"); s.add_argument("--band", type=float)
+    s.add_argument("--preset"); s.add_argument("--snap", action="store_true"); s.add_argument("--repeat", action="append", help="two-point: another pick 'x,y x,y' (repeatable)")
+    s.add_argument("--true", type=float, help="check: true length in mm"); s.add_argument("--tol", type=float); s.add_argument("--id")
+    s.add_argument("--factor", type=float); s.add_argument("--all", action="store_true"); s.add_argument("--ids")
+    s.add_argument("--color"); s.add_argument("--stroke", type=float); s.add_argument("--ttl", type=float); s.add_argument("--number", type=int)
+    s.add_argument("--blink", action="store_true"); s.add_argument("--focus", action="store_true")
+    s.add_argument("--dx", type=float, default=0); s.add_argument("--dy", type=float, default=0)
+    s.add_argument("--only", help="author filter"); s.add_argument("--agents", action="store_true")
+    s.add_argument("--with-overlays", action="store_true"); s.add_argument("-o", "--output")
+    s.add_argument("--x", type=float); s.add_argument("--y", type=float)
+    s.add_argument("--length", type=float); s.add_argument("--unit", default="mm", choices=["mm", "um"]); s.add_argument("--optics"); s.add_argument("--px", type=float)
+    s.add_argument("--shell", default="tauri")
+    s.set_defaults(fn=c_scope)
+
+    k = sp.add_parser("marker", help="chart markers")
+    k.add_argument("op", choices=["add", "list", "delete", "delta", "level"]); k.add_argument("args", nargs="*")
+    k.add_argument("--t"); k.add_argument("--label")
+    k.set_defaults(fn=c_marker)
+
+    c = sp.add_parser("chart", help="chart view / export / annotations")
+    c.add_argument("op", choices=["window", "y", "hold", "reset", "export", "annotate", "cursor", "view"]); c.add_argument("args", nargs="*")
+    for k in ("x1", "x2", "y1", "y2", "ch", "xrange", "yrange"):
+        c.add_argument(f"--{k}")
+    c.add_argument("--cmode", choices=["off", "x", "y", "xy"]); c.add_argument("--fit", action="store_true"); c.add_argument("--reset-view", dest="reset", action="store_true")
+    c.add_argument("--trace"); c.add_argument("--window"); c.add_argument("--t0"); c.add_argument("--t1"); c.add_argument("--range"); c.add_argument("--label")
+    c.set_defaults(fn=c_chart)
+
+    v = sp.add_parser("view", help="composite view (picture-in-picture)")
+    v.add_argument("op", choices=["layout", "preset", "stats"]); v.add_argument("args", nargs="*")
+    v.add_argument("--main", help="scope|microscope|dps|dmm"); v.add_argument("--pip", help="e.g. microscope:br:30%%,dps:tr")
+    v.add_argument("--label"); v.add_argument("--show", action="store_true", help="switch open windows to the composite"); v.add_argument("--default", action="store_true")
+    v.set_defaults(fn=c_view)
+    sn = sp.add_parser("snapshot", help="snapshot (microscope, or --composite)")
+    sn.add_argument("--composite", action="store_true"); sn.add_argument("--preset"); sn.add_argument("--label"); sn.set_defaults(fn=c_snapshot)
+    rc = sp.add_parser("record", help="record (microscope, or --composite)")
+    rc.add_argument("action", choices=["start", "stop"]); rc.add_argument("--composite", action="store_true"); rc.add_argument("--preset")
+    rc.add_argument("--clean-video", action="store_true", help="also record the clean microscope video"); rc.add_argument("--label"); rc.set_defaults(fn=c_record)
+    pj = sp.add_parser("project", help="projects (a git repo of sessions)")
+    pj.add_argument("op", choices=["create", "list", "use", "info"]); pj.add_argument("args", nargs="*"); pj.set_defaults(fn=c_project)
+    sy = sp.add_parser("sync", help="git / GitHub sync of the active project (credentials: in the app only)")
+    sy.add_argument("op", choices=["status", "now", "pause", "resume", "config"])
+    sy.add_argument("--interval", type=float, help="debounce seconds (10–3600)"); sy.add_argument("--include", help="comma list: session,events,csv,checklist,images,scope,reports,videos")
+    sy.add_argument("--exclude", help="comma list of categories to stop syncing"); sy.add_argument("--videos", choices=["on", "off"], help="videos via Git LFS")
+    sy.set_defaults(fn=c_sync)
+    n = sp.add_parser("note", help="timeline note"); n.add_argument("text", nargs="+"); n.set_defaults(fn=c_note)
+    se = sp.add_parser("session", help="sessions"); se.add_argument("op", choices=["start", "stop", "export", "list", "events"]); se.add_argument("args", nargs="*"); se.add_argument("--limit", type=int, default=40); se.set_defaults(fn=c_session)
+    ck = sp.add_parser("checklist", help="first power-up checklist")
+    ck.add_argument("op", choices=["show", "reading", "tick", "verdict", "note"]); ck.add_argument("args", nargs="*")
+    ck.add_argument("--value", type=float); ck.add_argument("--unit"); ck.add_argument("--live", action="store_true"); ck.add_argument("--undo", action="store_true")
+    ck.set_defaults(fn=c_checklist)
+    return p
+
+
+if __name__ == "__main__":
+    parser = build()
+    # A value that starts with a minus sign (--yrange -2..2, --x1 -0.5ms) would be taken for an option: join it to its flag.
+    argv, k = [], 1
+    while k < len(sys.argv):
+        if sys.argv[k] in ("--yrange", "--xrange", "--x1", "--x2", "--y1", "--y2", "--range", "--t0", "--t1", "--dx", "--dy") \
+                and k + 1 < len(sys.argv) and re.match(r"^-[\d.]", sys.argv[k + 1]):
+            argv.append(f"{sys.argv[k]}={sys.argv[k + 1]}")
+            k += 2
+        else:
+            argv.append(sys.argv[k])
+            k += 1
+    try:
+        ARGS = parser.parse_args(argv)
+    except SystemExit as e:
+        sys.exit(2 if e.code else 0)
+    URL = ARGS.url.rstrip("/")
+    Out.json = ARGS.json
+    # dps: allow `dps preset save …` / `dps protect ovp 13` (positional action goes into args)
+    if ARGS.group == "dps" and ARGS.op != "preset" and ARGS.action is not None:
+        ARGS.args = [ARGS.action] + ARGS.args
+    try:
+        ARGS.fn(ARGS)
+    except (IndexError, ValueError) as e:
+        print(f"benchctl: usage: {e}", file=sys.stderr)
+        sys.exit(2)
