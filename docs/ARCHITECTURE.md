@@ -70,7 +70,7 @@ reads the token from the macOS Keychain (or uses the `gh` CLI's login). The remo
 | `~/Bench Sessions/` | sessions (and project folders) |
 | `~/Bench Sessions/reports/` | exported reports (default) |
 | `~/Library/LaunchAgents/com.ivgdesign.bench-journal.plist`, `~/Library/Logs/bench-journal.log` | the server's LaunchAgent and log |
-| `/Applications/Bench Journal.app/Contents/MacOS/bench-journal-server` | the launcher the LaunchAgent runs. It only starts the server's Python; it sits inside the app so that macOS lists the background item as "Bench Journal" |
+| `/Applications/Bench Journal.app/Contents/MacOS/bench-journal-server` | the launcher the LaunchAgent runs. It only starts the server's Python; it sits inside the app so that macOS lists the background item as "Bench Journal". `scripts/agent_plist.py` decides the content of the LaunchAgent file; one more executable may stand in front of the launcher (`BJ_LAUNCH_WRAPPER`) |
 
 Environment variables override config.json (mostly for tests): `BJ_PORT`, `BJ_STATE_DIR`, `BJ_SESSIONS_DIR`,
 `BJ_REPORT_DIR`, `BJ_USER_NAME`, `BJ_CHECKLIST`, `BJ_GITHUB_OAUTH_CLIENT_ID`.

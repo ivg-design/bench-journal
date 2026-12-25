@@ -5,6 +5,13 @@ and the project uses [semantic versioning](https://semver.org/) (0.x: the API ma
 The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the earlier private builds.
 
 ## [Unreleased]
+### Added
+- `BJ_LAUNCH_WRAPPER=/path/to/executable` for `scripts/install.sh`: start the server through your own signed launcher.
+
+### Changed
+- The installer compares the LaunchAgent file by content, not byte for byte, and keeps a wrapper that is already in
+  front of the program. A file that another tool rewrote with the same content, or put its launcher in front of, no
+  longer causes a new registration.
 
 ## [0.3.0] - 2026-12-24
 ### Added

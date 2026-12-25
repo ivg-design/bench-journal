@@ -7,9 +7,11 @@
 #   --desktop-link  also put a link to the app in ~/Desktop/Bench
 #   PYTHON=/path/to/python3.x              the interpreter for the environment (3.11 or newer)
 #   BJ_APP_BUNDLE="/path/Bench Journal.app"  install this prebuilt app instead of building one
+#   BJ_LAUNCH_WRAPPER=/path/to/executable    start the server through this executable (your own signed launcher).
+#                                            Not set: a wrapper already in the LaunchAgent file is kept. Empty: none.
 #
 # Safe to re-run, and quiet when nothing changed: the app is left alone if it is the same build, and the LaunchAgent
-# is only registered again when its file changes (otherwise the server is just restarted).
+# is only registered again when the content of its file changes (otherwise the server is just restarted).
 #
 # Login Items. macOS lists a background item under the name of the app that contains its program. The LaunchAgent
 # therefore runs a small launcher inside the app (Contents/MacOS/bench-journal-server), which starts the server, so
@@ -81,52 +83,17 @@ for old in "$HOME"/Library/LaunchAgents/*bench-journal*.plist; do       # agents
   launchctl bootout "$DOMAIN/$lbl" 2>/dev/null || true; rm -f "$old"; echo "removed $lbl"
 done
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs" "$HOME/Bench Sessions"
-if [ -x "$LAUNCHER" ]; then
-  PROGRAM="    <string>$LAUNCHER</string>
-    <string>$ROOT/.venv/bin/python</string>
-    <string>$ROOT/server/app.py</string>"
-  ASSOC="  <key>AssociatedBundleIdentifiers</key>
-  <array><string>$LABEL</string></array>
-"
-else
-  PROGRAM="    <string>$ROOT/.venv/bin/python</string>
-    <string>$ROOT/server/app.py</string>"
-  ASSOC=""
-  echo "(no desktop app: the server will be listed as \"python\" in Login Items)"
-fi
-NEW="$(mktemp)"
-cat > "$NEW" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-$PROGRAM
-  </array>
-${ASSOC}  <key>WorkingDirectory</key><string>$ROOT</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
-    <key>PYTHONUNBUFFERED</key><string>1</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>5</integer>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$LOG</string>
-  <key>StandardErrorPath</key><string>$LOG</string>
-</dict>
-</plist>
-PL
-plutil -lint "$NEW" >/dev/null
-if [ -f "$PLIST" ] && cmp -s "$NEW" "$PLIST" && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
-  rm -f "$NEW"
+# The file's content is decided by scripts/agent_plist.py (it never talks to launchd). It is compared by content and
+# written only when it has to change; a wrapper in front of the program is kept (see BJ_LAUNCH_WRAPPER above).
+AGENT_LAUNCHER=""
+if [ -x "$LAUNCHER" ]; then AGENT_LAUNCHER="$LAUNCHER"; else echo "(no desktop app: the server will be listed as \"python\" in Login Items)"; fi
+DECISION="$("$ROOT/.venv/bin/python" "$ROOT/scripts/agent_plist.py" --plist "$PLIST" --label "$LABEL" --root "$ROOT" --log "$LOG" --launcher "$AGENT_LAUNCHER")" \
+  || { echo "the LaunchAgent file was not touched"; exit 1; }
+echo "$DECISION" | sed -n '2p'
+if [ "$(echo "$DECISION" | sed -n '1p')" = unchanged ] && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
   echo "unchanged: restarting the server only"
   launchctl kickstart -k "$DOMAIN/$LABEL"
 else
-  mv "$NEW" "$PLIST"; chmod 644 "$PLIST"
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   sleep 1
   launchctl bootstrap "$DOMAIN" "$PLIST"

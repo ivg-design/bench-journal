@@ -63,6 +63,10 @@ microscope.
   launcher to the installed app and signs the app again (ad hoc). With `--server-only` the item is listed as
   "python".
 - **Running it again** is quiet: an unchanged app is left alone and the server is only restarted.
+- **Your own launcher:** if you start your background services through a launcher you signed yourself, so that
+  macOS groups them under it in Login Items, run `BJ_LAUNCH_WRAPPER=/path/to/executable scripts/install.sh`. The
+  server is then started through that executable, which must run the arguments it is given. A wrapper that is
+  already in the LaunchAgent file is kept on later installs; `BJ_LAUNCH_WRAPPER=` (empty) removes it.
 
 `scripts/uninstall.sh` removes the LaunchAgent and the app, and keeps your sessions and settings.
 
