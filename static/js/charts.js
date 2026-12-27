@@ -66,15 +66,14 @@ class ChartBox {
       <button class="sbtn" data-c="clog" title="Write this readout into the session timeline">Log</button>`;
     el.appendChild(cs);
     const vs = this.vs = document.createElement('div'); vs.className = 'vstrip full';
-    vs.innerHTML = `<span class="lbl" title="Display only: zooming here never changes the instrument">View <small>display</small></span>
+    vs.innerHTML = `<span class="lbl" title="Display only: zooming here never changes the instrument">${this.time ? 'View <small>display</small>' : 'Zoom'}</span>
       <datalist id="${this.uid}-ticks">${Array.from({length: ZOOM_MAX / 5}, (_, i) => `<option value="${5 * (i + 1)}"></option>`).join('')}</datalist>
       ${zoomControls('x', this.uid + '-ticks')}${zoomControls('y', this.uid + '-ticks')}
       <span class="view-actions"><button class="sbtn" data-c="auto" title="Fit all traces vertically">Auto</button>
       <button class="sbtn" data-c="vreset" title="${this.o.deviceY ? 'Back to the device settings (full record, device V/div)' : 'Full range, auto Y'}">Reset</button></span>
-      <span class="view-pos"><span class="xr" data-co="xr">—</span>
+      <span class="view-pos">${this.time ? '' : '<span class="lbl">Time</span>'}<span class="xr" data-co="xr">—</span>
       <input type="range" class="xpos" min="0" max="1000" value="1000" aria-label="X position" title="Position in the ${this.time ? 'logged history' : 'captured record'}">
-      <canvas class="mini" width="320" height="44" title="Whole ${this.time ? 'history' : 'record'}. Click to move."></canvas></span>
-      <span class="yv"></span>`;
+      <canvas class="mini" width="320" height="44" title="Whole ${this.time ? 'history' : 'record'}. Click to move."></canvas></span>`;
     el.appendChild(vs);
     const dl = this.deltaEl = document.createElement('div'); dl.className = 'delta'; el.appendChild(dl);
     const ht = this.holdTag = document.createElement('div'); ht.className = 'hold-tag'; plot.appendChild(ht);
@@ -83,7 +82,6 @@ class ChartBox {
     el.addEventListener('change', (e) => this.onChange(e));
     el.addEventListener('input', ({ target }) => {
       if (target.classList.contains('xpos')) this.onPos(target.value);
-      if (target.dataset.yoff) this.onYoff(target);
       if (target.dataset.zoom) this.setZoom(target.dataset.zoom, target.valueAsNumber);
     });
     el.addEventListener('keydown', (e) => { if (e.target.dataset.ci && e.key === 'Enter') { e.preventDefault(); this.onCursorInput(e.target); e.target.blur(); } });
@@ -126,8 +124,13 @@ class ChartBox {
     if (grid) axes.forEach((axis, i) => {
       const count = i ? grid.y : grid.x;
       const labels = axis.values;
+      // Reserve the vertical axis gutters independently of the current values.
+      if (i) axis.size = 84;
       axis.grid = { show: false };
-      axis.splits = (u, idx, min, max) => Array.from({ length: count + 1 }, (_, j) => min + (max - min) * j / count);
+      axis.splits = (u, idx, min, max) => Array.from({ length: count + 1 }, (_, j) => {
+        const value = min + (max - min) * j / count;
+        return Math.abs(value) < (max - min) * 1e-12 ? 0 : value;
+      });
       axis.values = (u, vals) => {
         // Keep every division when space is tight, only thin the labels.
         const pixels = (i ? u.bbox.height : u.bbox.width) / devicePixelRatio;
@@ -268,7 +271,6 @@ class ChartBox {
     if (b.dataset.cm) return this.setCursorMode(b.dataset.cm);
     if (b.dataset.ych) { this.cur.ych = b.dataset.ych; this.syncCursor(); this.redraw(); return; }
     if (b.dataset.snap) { this.cur.snap = b.dataset.snap; this.syncCursor(); return; }
-    if (b.dataset.vd) return this.stepVdiv(b.dataset.vk, +b.dataset.vd);
     const c = b.dataset.c;
     if (c === 'hold') this.setHold(!this.hold);
     else if (c === 'reset' || c === 'vreset' || c === 'zreset') this.resetView();
@@ -319,15 +321,29 @@ class ChartBox {
     }
     this.render();
   }
-  stepVdiv(k, dir) {
-    const dev = this.o.deviceY(k); if (!dev) return;
-    const cur = (this.yView[k] || {}).vdiv || dev.vdiv;
-    let i = VDIV_STEPS.findIndex((x) => x >= cur - 1e-12); if (i < 0) i = VDIV_STEPS.length - 1;
-    const nv = VDIV_STEPS[Math.max(0, Math.min(VDIV_STEPS.length - 1, i + dir))];
-    delete this.yPan[k]; delete this.yManual[k]; this.yView[k] = { vdiv: nv, off: this.yView[k]?.off ?? dev.off ?? 0 };
+  // Use the visible bounds so a pan or Auto fit survives the next channel edit.
+  channelView(k) {
+    const [lo, hi] = this.yRange(k);
+    const perDiv = (hi - lo) / this.o.divisions.y;
+    return { perDiv, vdiv: perDiv * this.yZoom, off: -(lo + hi) / (2 * perDiv) };
+  }
+  setChannelView(k, vdiv, off) {
+    delete this.yPan[k];
+    delete this.yManual[k];
+    this.yView[k] = { vdiv, off };
     this.render();
   }
-  onYoff(inp) { const k = inp.dataset.yoff; const dev = this.o.deviceY(k); if (!dev) return; delete this.yPan[k]; delete this.yManual[k]; this.yView[k] = { vdiv: (this.yView[k] || {}).vdiv || dev.vdiv, off: parseFloat(inp.value) }; this.render(); }
+  stepVdiv(k, dir) {
+    if (!this.o.deviceY(k)) return;
+    const { vdiv, off } = this.channelView(k);
+    const next = dir > 0 ? VDIV_STEPS.find(v => v > vdiv + 1e-12)
+      : VDIV_STEPS.findLast(v => v < vdiv - 1e-12);
+    if (next != null) this.setChannelView(k, next, off);
+  }
+  onYoff(inp) {
+    const k = inp.dataset.yoff;
+    if (this.o.deviceY(k)) this.setChannelView(k, this.channelView(k).vdiv, inp.valueAsNumber);
+  }
   setZoom(axis, factor) {
     if (!Number.isFinite(factor)) return;
     factor = Math.max(1, factor);
@@ -382,7 +398,7 @@ class ChartBox {
     for (const [axis, value] of [['x', zf], ['y', this.yZoom]]) {
       const input = this.vs.querySelector('[data-zoom=' + axis + ']');
       const text = BJ.sig(value, 3) + '×';
-      input.value = value;
+      if (input.valueAsNumber !== Math.round(value)) input.value = value;
       input.setAttribute('aria-valuetext', text);
       this.vs.querySelector('[data-factor=' + axis + ']').textContent = text;
       this.vs.querySelector('[data-c=' + axis + 'out]').disabled = value <= 1.00001;
@@ -396,17 +412,7 @@ class ChartBox {
     if (s.min != null) xr.textContent = this.time ? `${clock(s.min)} … ${clock(s.max)}` : `${tfmtScope(s.min)} … ${tfmtScope(s.max)}`;
     const pos = this.vs.querySelector('.xpos');
     if (full && s.min != null && document.activeElement !== pos) { const span = s.max - s.min; const room = full[1] - full[0] - span; pos.value = room > 0 ? Math.round(1000 * (s.min - full[0]) / room) : 1000; pos.disabled = room <= 0; }
-    const yv = this.vs.querySelector('.yv');
-    if (this.o.deviceY) {
-      const h = Object.keys(this.o.scales).map((k) => {
-        const dev = this.o.deviceY(k); if (!dev) return '';
-        const v = this.yView[k] || dev; const sc = this.o.scales[k];
-        const manual = this.yManual[k];
-        const step = manual ? (manual[1] - manual[0]) / this.o.divisions.y : v.vdiv;
-        return `<span class="yvc" style="--c:${sc.color || '#ccc'}"><b>${BJ.esc(sc.label || k)}</b><button class="sbtn" data-vk="${k}" data-vd="1" title="view V/div larger (display only)">−</button><span class="mono">${BJ.sig(step / this.yZoom, 3)} V/div</span><button class="sbtn" data-vk="${k}" data-vd="-1" title="view V/div smaller (display only)">+</button><input type="range" min="-4" max="4" step="0.01" value="${v.off}" aria-label="${k} zero position" data-yoff="${k}" title="position (div), display only"></span>`;
-      }).join('');
-      if (yv.dataset.h !== h && !yv.contains(document.activeElement)) { yv.innerHTML = h; yv.dataset.h = h; }
-    }
+    if (!this.o.mirror) this.o.renderChannels?.(this);
     this.drawMini();
     this.cs.querySelectorAll('[data-cm]').forEach((b) => b.classList.toggle('on', b.dataset.cm === this.cur.mode));
     this.cs.querySelectorAll('[data-ych]').forEach((b) => b.classList.toggle('on', b.dataset.ych === this.cur.ych));

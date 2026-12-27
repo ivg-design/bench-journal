@@ -24,7 +24,10 @@ through the HTTP API and both direct serial drivers. The fixture creates its own
 other devices. It checks DPS confirmation, current limiting and OFF, DMM mode, generator control, both scope
 traces, saved samples and shutdown. The emulators have independent synthetic sources. They do not simulate
 an electrical connection. For the checklist UI, run `node tests/e2e_instruments.mjs` on a fresh emulator
-server as described above. Physical observations belong in a separate session.
+server as described above. To check scope controls during changing measurements, run
+`node tests/e2e_scope_layout.mjs http://127.0.0.1:8788` against a fresh emulator server.
+An optional second argument names an existing directory for screenshots at each window size.
+Physical observations belong in a separate session.
 
 ## Rules
 - **Tests never touch real hardware.** Use the pty emulators in `tests/emulators/` and mocks. Driver tests must

@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.7 - 2026-12-27
+### Changed
+- Group scope controls and measurements by channel. Give zoom, time and channel position their own tracks and keep buttons in place as live readings change.
+
 ## 0.4.6 - 2026-12-27
 ### Changed
 - Keep X zoom responsive when several slider or button changes arrive before the chart repaints.

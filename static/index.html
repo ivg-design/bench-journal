@@ -167,7 +167,7 @@
           </div>
           <div class="scope-main">
             <div class="chartbox" id="cScope"></div>
-            <div class="measpanel full" id="measPanel" aria-label="Per-channel measurements"></div>
+            <div class="measpanel full" id="measPanel" aria-label="Channel controls and measurements"></div>
             <div class="measpop" id="measPop" hidden></div>
           </div>
           <div class="meas-compact" id="measCompact"></div>
@@ -205,23 +205,24 @@
           <p class="hint">Ranging is automatic in the OpenScope firmware (no manual range command).</p>
         </div>
         <div class="group ctl-scope" hidden>
-          <h3>Acquire <small>device</small></h3>
-          <div class="row"><button class="btn sm sc" data-sc="run">Run</button><button class="btn sm sc" data-sc="stop">Stop</button><button class="btn sm sc" data-sc="single">Single</button><button class="btn sm sc" data-sc="auto">Auto</button></div>
-          <h3>Timebase <small>device: changes the acquisition</small></h3>
-          <div class="row"><button class="btn sm sc" data-sc="tb" data-v="-" aria-label="Decrease timebase">−</button><select id="selTb" aria-label="Time per division"></select><button class="btn sm sc" data-sc="tb" data-v="+" aria-label="Increase timebase">+</button><span class="unit">/div</span></div>
-          <div class="chgrid">
-            <div class="ch ch1"><h4><label><input type="checkbox" id="en1"> CH1</label></h4>
-              <div class="row"><button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="-" aria-label="Decrease channel 1 volts per division">−</button><select id="selV1" aria-label="Channel 1 volts per division"></select><button class="btn sm sc" data-sc="vdiv" data-ch="1" data-v="+" aria-label="Increase channel 1 volts per division">+</button></div>
-              <div class="seg"><button data-coup="1" data-dc="0">AC</button><button data-coup="1" data-dc="1">DC</button></div></div>
-            <div class="ch ch2"><h4><label><input type="checkbox" id="en2"> CH2</label></h4>
-              <div class="row"><button class="btn sm sc" data-sc="vdiv" data-ch="2" data-v="-" aria-label="Decrease channel 2 volts per division">−</button><select id="selV2" aria-label="Channel 2 volts per division"></select><button class="btn sm sc" data-sc="vdiv" data-ch="2" data-v="+" aria-label="Increase channel 2 volts per division">+</button></div>
-              <div class="seg"><button data-coup="2" data-dc="0">AC</button><button data-coup="2" data-dc="1">DC</button></div></div>
+          <div class="acquisition">
+            <h3>Acquisition</h3>
+            <div class="row"><button class="btn sm sc" data-sc="run">Run</button><button class="btn sm sc" data-sc="stop">Stop</button><button class="btn sm sc" data-sc="single">Single</button><button class="btn sm sc" data-sc="auto">Auto</button></div>
           </div>
-          <h3>Trigger</h3>
-          <div class="row"><select id="trMode" aria-label="Trigger mode"><option value="0">Auto</option><option value="1">Normal</option><option value="2">Single</option><option value="3">Free</option></select>
-            <select id="trSrc" aria-label="Trigger source"><option value="1">CH1</option><option value="2">CH2</option></select>
-            <div class="seg"><button data-edge="0" aria-label="rising" title="rising">↑</button><button data-edge="1" aria-label="falling" title="falling">↓</button></div></div>
-          <div class="row"><input type="range" id="trLevel" aria-label="Trigger level" min="0" max="255" step="1"><b id="trLevelV">—</b></div>
+          <div class="timebase">
+            <h3>Timebase</h3>
+            <div class="row"><button class="btn sm sc" data-sc="tb" data-v="-" aria-label="Decrease timebase">−</button><select id="selTb" aria-label="Time per division"></select><button class="btn sm sc" data-sc="tb" data-v="+" aria-label="Increase timebase">+</button><span class="unit">/div</span></div>
+          </div>
+          <div class="trigger">
+            <h3>Trigger</h3>
+            <div class="row"><select id="trMode" aria-label="Trigger mode"><option value="0">Auto</option><option value="1">Normal</option><option value="2">Single</option><option value="3">Free</option></select>
+              <select id="trSrc" aria-label="Trigger source"><option value="1">CH1</option><option value="2">CH2</option></select>
+              <div class="seg"><button data-edge="0" aria-label="rising" title="rising">↑</button><button data-edge="1" aria-label="falling" title="falling">↓</button></div></div>
+          </div>
+          <div class="trigger-level">
+            <h3>Trigger level</h3>
+            <div class="row"><input type="range" id="trLevel" aria-label="Trigger level" min="0" max="255" step="1"><b id="trLevelV">—</b></div>
+          </div>
         </div>
         <div class="group ctl-gen" hidden>
           <h3>Signal generator</h3>

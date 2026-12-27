@@ -53,15 +53,18 @@ server starts. The mode buttons send commands to the instrument. Following the d
   The journal and markers keep the units sent by the meter. For earlier readings choose the **session**
   window, then zoom into the period of interest. Shorter windows scroll past older samples as usual.
 - **Scope:**
-  - **Acquisition:** CH1/CH2 with Run, Stop, Single and Auto; timebase, V/div per channel, AC/DC coupling, channel
-    enable.
+  - **Acquisition**, **Timebase** and **Trigger** sit above the graph.
+  - **CH1** and **CH2** each group the channel switch, device V/div and AC/DC coupling with the
+    channel's measurements. Turn on **control** to change device settings. The **Display** buttons
+    change the scale for just that trace, and **Zero** moves its zero line. Both work with control off.
+    Channel panels sit below the graph in tall windows and beside it in shorter desktop windows.
   - **Timebase and V/div:** the − and + buttons change them one step at a time. Picking a value from the list
     steps the device there. The list is a plain 1-2-5 series; a value the device does not have is refused with
     the setting it stopped at.
   - The **12 × 8 grid** has five ticks per division. The top arrow marks the midpoint of the captured
     record. Each numbered tag marks that channel's zero volts. The default spacing follows the full
-    OpenScope display. If you moved a trace on the instrument, match it with the channel position
-    slider in View. The USB waveform stream omits those custom positions.
+    OpenScope display. If you moved a trace on the instrument, match it with the channel’s
+    **Zero** slider. The USB waveform stream omits those custom positions.
   - **Trigger** shows the level on the source channel when reported. Some firmware, including
     v2026.12.10, omits extended status. In that case the app marks the trigger unavailable and disables
     the controls that require extended status. Use the device screen to check trigger and coupling.
@@ -80,8 +83,8 @@ server starts. The mode buttons send commands to the instrument. Following the d
 
 ## Charts (DPS, DMM, scope)
 - **Window:** 10 s, 1 min, 5 min, 15 min or the whole session.
-- **Y axis:** auto or manual per trace. On the scope, a view V/div zooms the display without changing the device.
-- In **View**, use the X and Y −/+ buttons or drag each zoom slider independently. The sliders run from
+- **Y axis:** auto or manual per trace. On the scope, each channel has its own **Display** V/div.
+- In **Zoom** (**View** on time charts), use the X and Y −/+ buttons or drag each zoom slider independently. The sliders run from
   1× to 50× with stops every 5×. X changes the time span and Y changes the vertical scale.
   The separate position slider and mini-map move through the record. Wheel zooms X, Shift-wheel
   zooms Y and Shift-drag pans. Reset restores both axes. These controls leave acquisition settings

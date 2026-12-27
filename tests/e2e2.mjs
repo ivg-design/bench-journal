@@ -258,12 +258,14 @@ try {
   const c2 = mz.measure.ch2.calc;
   check('CH2 square (±0.5 V): Vpp ≈ 1 V, Vrms ≈ 0.5 V, duty ≈ 50 %', c2 && near(c2.vpp, 1, 0.08) && near(c2.vrms, 0.5, 0.04) && near(c2.duty_pos, 50, 6), c2 && `Vpp ${c2.vpp.toFixed(3)} Vrms ${c2.vrms.toFixed(3)} duty ${c2.duty_pos.toFixed(1)}`);
   check('CH2 rise/fall not resolvable at this sample rate → null (shown "—")', c2 && c2.rise === null && c2.fall === null);
-  const panel = await ev(() => [...document.querySelectorAll('#measPanel .mblk')].map((b) => ({ hdr: b.querySelector('header').textContent.trim(), rows: [...b.querySelectorAll('.mr')].map((r) => [r.querySelector('.ml').textContent, r.querySelector('.mv').textContent, r.querySelector('.mu').textContent, r.querySelector('.ms').textContent]) })));
-  check('panel: CH1 block header with V/div and coupling', /CH1\s*1 V\/div · DC/.test(panel[0].hdr), panel[0].hdr);
+  const panel = await ev(() => [...document.querySelectorAll('#measPanel .mblk')].map((b) => ({ hdr: [b.querySelector('header label').textContent.trim(),
+    b.querySelector('header select').selectedOptions[0]?.textContent, b.querySelector('header [data-coup].on')?.textContent].join(' '), rows: [...b.querySelectorAll('.mr')].map((r) => [r.querySelector('.ml').textContent, r.querySelector('.mv').textContent, r.querySelector('.mu').textContent, r.querySelector('.ms').textContent]) })));
+  check('panel: CH1 block header with V/div and coupling', /CH1\s*1 V\/div DC/.test(panel[0].hdr), panel[0].hdr);
   check('panel: fixed row order Vpp…Fall, values on fixed columns', panel[0].rows.map((r) => r[0]).join(',') === 'Vpp,Vrms,Vavg,Vmax,Vmin,Freq,Period,Duty +,Duty −,Rise,Fall', panel[0].rows.map((r) => r.join(' ')).slice(0, 3).join(' | '));
   check('panel: Vpp and Freq tagged fw, the rest calc', panel[0].rows[0][3] === 'fw' && panel[0].rows[5][3] === 'fw' && panel[0].rows[1][3] === 'calc');
   check('panel: CH2 rise shows "—"', panel[1].rows[9][1] === '—', JSON.stringify(panel[1].rows[9]));
-  const colsAligned = await ev(() => { const xs = [...document.querySelectorAll('#measPanel .mblk:first-child .mr .mv')].map((e) => Math.round(e.getBoundingClientRect().right)); return new Set(xs).size === 1; });
+  const colsAligned = await ev(() => { const xs = [...document.querySelectorAll('#measPanel .mblk:first-child .mr .mv')].map((e) => Math.round(e.getBoundingClientRect().right)); return xs.length === 11 && xs[0] < xs[5] &&
+    new Set(xs.slice(0, 5)).size === 1 && new Set(xs.slice(5)).size === 1; });
   check('panel: value column right edges aligned', colsAligned);
   await shot('scope-focus-measurements.png');
   // a channel switched off shows "—" everywhere
@@ -369,7 +371,7 @@ try {
     zoom.factors.every((n, i) => near(n, [15,5,10,5,1,5,1][i], 0.001)), JSON.stringify(zoom));
   // view V/div (display only) changes the display, not the device
   const dev0 = (await state()).o2.status.scope_state.vdiv1;
-  await page.click('#cScope [data-vk=v1][data-vd="-1"]'); await sleep(300);
+  await page.click('#measPanel [data-vk=v1][data-vd="-1"]'); await sleep(300);
   const yr1 = await ev(() => [BJ.charts.scope.u.scales.v1.min, BJ.charts.scope.u.scales.v1.max]);
   check('view V/div + keeps the CH1 zero position and leaves device V/div unchanged', near(yr1[1] - yr1[0], 4, 1e-9) && near(yr1[1] / 4, 0.5 - 28 / 190, 1e-9) && (await state()).o2.status.scope_state.vdiv1 === dev0, JSON.stringify(yr1));
   await page.click('#cScope [data-c=vreset]'); await sleep(300);

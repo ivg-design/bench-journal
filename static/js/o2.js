@@ -11,6 +11,7 @@
   const unit3 = (x, units) => { for (const [k, u] of units) if (x >= k) return [x / k, u]; return [x, units[units.length - 1][1]]; };
   const fmtTb = (ns) => { if (ns == null) return '—'; const [v, u] = unit3(ns, [[1e9, 's'], [1e6, 'ms'], [1e3, 'µs'], [1, 'ns']]); return `${v} ${u}`; };
   const fmtVd = (mv) => { if (mv == null) return '—'; const [v, u] = unit3(mv, [[1000, 'V'], [1, 'mV']]); return `${v} ${u}`; };
+  const fmtVDiv = mv => fmtVd(mv) + '/div';
   const tbArg = (ns) => { const [v, u] = unit3(ns, [[1e9, 's'], [1e6, 'ms'], [1e3, 'us'], [1, 'ns']]); return `${v}${u}`; };
   const vdArg = (mv) => { const [v, u] = unit3(mv, [[1000, 'V'], [1, 'mV']]); return `${v}${u}`; };
   // show the device's present setting in a select (adding it when it is not one of the 1-2-5 choices)
@@ -24,9 +25,71 @@
   const WAVES = ['sine', 'square', 'sawtooth', 'half-sine', 'full-wave', 'stair+', 'stair-', 'exp-rise', 'exp-fall', 'dc', 'multi-audio', 'sinker-pulse', 'lorentz', 'triangle', 'noise', 'arb'];
   let st = {}, live = false, lastScope = null, dmmKey = null, lastReading = null, stats = null;
 
+  // Keep channel inputs mounted across frames. Only the device controls
+  // participate in the hardware write gate. Scale and position are local.
+  const channelPanels = [1, 2].map(ch => {
+    const k = 'v' + ch;
+    const panel = document.createElement('section');
+    panel.className = 'mblk';
+    panel.style.setProperty('--c', 'var(--c-ch' + ch + ')');
+    panel.setAttribute('aria-label', 'Channel ' + ch);
+    panel.innerHTML = `
+      <header class="channel-device">
+        <label><input type="checkbox" id="en${ch}" disabled>CH${ch}</label>
+        <span class="device-caption">Device</span>
+        <span class="device-scale" title="Device volts per division">
+          <button class="btn sm sc" data-sc="vdiv" data-ch="${ch}" data-v="-" aria-label="Decrease channel ${ch} volts per division" disabled>−</button>
+          <select id="selV${ch}" aria-label="Channel ${ch} volts per division" disabled></select>
+          <button class="btn sm sc" data-sc="vdiv" data-ch="${ch}" data-v="+" aria-label="Increase channel ${ch} volts per division" disabled>+</button>
+        </span>
+        <span class="seg" role="group" aria-label="CH${ch} coupling">
+          <button data-coup="${ch}" data-dc="0" disabled>AC</button><button data-coup="${ch}" data-dc="1" disabled>DC</button>
+        </span>
+      </header>
+      <div class="yvc">
+        <span class="channel-scale">
+          <span>Display</span>
+          <button class="sbtn" disabled data-vk="${k}" data-vd="1" aria-label="Zoom out CH${ch}" title="Increase display volts per division">−</button>
+          <output class="mono" aria-label="CH${ch} display scale">—</output>
+          <button class="sbtn" disabled data-vk="${k}" data-vd="-1" aria-label="Zoom in CH${ch}" title="Decrease display volts per division">+</button>
+        </span>
+        <label class="channel-zero">Zero
+          <input type="range" min="-4" max="4" step="0.01" value="0" disabled data-yoff="${k}" aria-label="CH${ch} zero position" title="Vertical position in divisions, display only">
+          <output class="zero-value">—</output>
+        </label>
+      </div>
+      <div class="channel-readings"></div>`;
+    $('measPanel').appendChild(panel);
+    const zero = panel.querySelector('[data-yoff]');
+    zero.oninput = () => scopeChart.onYoff(zero);
+    const buttons = panel.querySelectorAll('[data-vd]');
+    buttons.forEach(b => { b.onclick = () => scopeChart.stepVdiv(k, +b.dataset.vd); });
+    return { k, panel, zero, buttons, position: panel.querySelector('.zero-value'),
+      scale: panel.querySelector('.mono'), readings: panel.querySelector('.channel-readings') };
+  });
+
+  function renderChannels(chart) {
+    for (const {k, scale, zero, position, buttons} of channelPanels) {
+      const device = chart.o.deviceY(k);
+      zero.disabled = !device;
+      buttons.forEach(b => { b.disabled = !device; });
+      if (!device) { scale.textContent = position.textContent = '—'; continue; }
+      const {perDiv, off: offset} = chart.channelView(k);
+      const unit = perDiv < 0.001 ? 'µV' : perDiv < 1 ? 'mV' : 'V';
+      const value = perDiv * (unit === 'µV' ? 1e6 : unit === 'mV' ? 1000 : 1);
+      scale.textContent = `${BJ.sig(value, 3)} ${unit}/div`;
+      // A manually fitted range can put zero beyond the edge of the plot.
+      const limited = Math.min(4, Math.max(-4, offset));
+      if (Math.abs(zero.valueAsNumber - limited) > 0.005) zero.value = limited;
+      position.textContent = Math.abs(offset) > 4.005 ? (offset > 0 ? '↑ off' : '↓ off') :
+        `${offset >= 0.005 ? '+' : ''}${Math.abs(offset) < 0.005 ? '0.00' : offset.toFixed(2)} div`;
+      zero.setAttribute('aria-valuetext', position.textContent);
+    }
+  }
+
   // static controls
   $('selTb').innerHTML = TB_NS.map((ns) => `<option value="${ns}">${fmtTb(ns)}</option>`).join('');
-  ['selV1', 'selV2'].forEach((id) => ($(id).innerHTML = VD_MV.map((mv) => `<option value="${mv}">${fmtVd(mv)}</option>`).join('')));
+  ['selV1', 'selV2'].forEach((id) => ($(id).innerHTML = VD_MV.map((mv) => `<option value="${mv}">${fmtVDiv(mv)}</option>`).join('')));
   $('dmmFuncs').innerHTML = FUNCS.map(([f, l]) => `<button data-func="${f}" title="${f}">${l}</button>`).join('');
   $('genWave').innerHTML = WAVES.map((w, k) => `<option value="${k}">${w}</option>`).join('');
 
@@ -188,7 +251,7 @@
   const divisions = { x: 12, y: 8 };
   const zeroShift = 28 / 190 * divisions.y;
   const scopeChart = new BJ.ChartBox($('cScope'), {
-    id: 'scope', time: false, frame: scopeFrame, divisions, drawGrid: drawScopeGrid, drawReferences: drawScopeReferences,
+    id: 'scope', time: false, frame: scopeFrame, divisions, renderChannels, drawGrid: drawScopeGrid, drawReferences: drawScopeReferences,
     series: [{ label: 'CH1', stroke: '#f0d04a', scale: 'v1' }, { label: 'CH2', stroke: '#26d7e7', scale: 'v2' }],
     scales: { v1: { unit: 'V', label: 'CH1', color: '#f0d04a' }, v2: { unit: 'V', label: 'CH2', color: '#26d7e7' } },
     axes: [{ scale: 'v1', unit: 'V', color: '#c9b04a' }, { scale: 'v2', unit: 'V', side: 1, color: '#40c5d4' }],
@@ -323,6 +386,8 @@
     $('o2Waiting').hidden = !!activeMode;
     $('measPop').hidden = true;
     $('o2Msg').textContent = '';
+    if (activeMode === 'SCOPE') $('capBtn').before($('o2Msg'));
+    else document.querySelector('.o2-body .side').appendChild($('o2Msg'));
     for (const { name, button, block, controls } of panels) {
       const selected = name === activeMode;
       button.classList.toggle('on', selected);
@@ -437,7 +502,7 @@
     const ss = st.scope_state;
     if (mode === 'SCOPE') {
       const lb = st.scope || {};
-      setSel($('selTb'), parseTbNs(lb.timebase), fmtTb); setSel($('selV1'), vdMv(lb.ch1_vdiv), fmtVd); setSel($('selV2'), vdMv(lb.ch2_vdiv), fmtVd);
+      setSel($('selTb'), parseTbNs(lb.timebase), fmtTb); setSel($('selV1'), vdMv(lb.ch1_vdiv), fmtVDiv); setSel($('selV2'), vdMv(lb.ch2_vdiv), fmtVDiv);
       for (const ch of [1, 2]) {
         const enabled = ss?.['en' + ch] ?? lb['ch' + ch + '_enabled'];
         $('en' + ch).indeterminate = enabled == null;
@@ -507,11 +572,15 @@
   }
   const ROWS = [['Vpp', 'vpp', 'V', 'fwvpp'], ['Vrms', 'vrms', 'V'], ['Vavg', 'vavg', 'V'], ['Vmax', 'vmax', 'V'], ['Vmin', 'vmin', 'V'],
     ['Freq', 'freq', 'Hz', 'fwfreq'], ['Period', 'period', 's'], ['Duty +', 'duty_pos', '%'], ['Duty −', 'duty_neg', '%'], ['Rise', 'rise', 's'], ['Fall', 'fall', 's']];
-  function mblock(name, b, compact) {
+  function mblock(name, b, compact, readingsOnly = false) {
     const color = name === 'ch1' ? 'var(--c-ch1)' : 'var(--c-ch2)';
     const vd = b && parseVdivV(b.vdiv);
     const hdr = `<b>${name.toUpperCase()}</b><span>${vd ? (vd < 1 ? `${Math.round(vd * 1000)} mV` : `${vd} V`) + '/div' : ''}${b && b.coupling ? ' · ' + BJ.esc(b.coupling) : ''}</span>`;
-    if (!b || !b.enabled) return `<div class="mblk off" style="--c:${color}"><header>${hdr}<em>off</em></header>${compact ? '' : ROWS.map(([l]) => `<div class="mr"><span class="ml">${l}</span><span class="mv">—</span><span class="mu"></span><span class="ms"></span></div>`).join('')}</div>`;
+    if (!b?.enabled) {
+      const blank = ROWS.map(([l]) => `<div class="mr"><span class="ml">${l}</span><span class="mv">—</span><span class="mu"></span><span class="ms"></span></div>`).join('');
+      if (readingsOnly) return blank + (b ? '<footer>Channel off</footer>' : '<footer>Waiting for measurements</footer>');
+      return `<div class="mblk off" style="--c:${color}"><header>${hdr}<em>off</em></header>${compact ? '' : blank}</div>`;
+    }
     const c = b.calc || {}; const fw = b.fw || {};
     const val = (key, unit, fwKey) => {
       if (fwKey === 'fwvpp' && fw.vpp != null) return { v: fw.vpp, src: 'fw', alt: c.vpp };
@@ -533,19 +602,31 @@
       else if (x.src === 'fw' && x.alt != null) why = ` title="from the firmware ($SCOPE); computed from the waveform: ${eng(x.alt, u).join(' ')}"`;
       return `<div class="mr"${why}><span class="ml">${l}</span><span class="mv">${n}</span><span class="mu">${uu}</span><span class="ms ${x.src}">${x.src}</span></div>`;
     }).join('');
-    return `<div class="mblk" style="--c:${color}"><header>${hdr}</header>${rows}<footer>calc: ${c.n || 0} samples${c.cycles ? ` · ${c.cycles} cycle${c.cycles > 1 ? 's' : ''}` : ''}${fw.vpp != null || fw.freq != null ? ' · fw: $SCOPE' : ''}</footer></div>`;
+    const footer = `<footer>${c.n || 0} samples${c.cycles ? ` · ${c.cycles} cycle${c.cycles > 1 ? 's' : ''}` : ''}${fw.vpp != null || fw.freq != null ? ' · FW from device' : ''}</footer>`;
+    if (readingsOnly) return rows + footer;
+    return `<div class="mblk" style="--c:${color}"><header>${hdr}</header>${rows}${footer}</div>`;
   }
   let lastMeas = null;
-  function renderMeas() {
-    const m = (lastScope && lastScope.ok && lastScope.measure) || null;
-    const off = !live || (st.mode || '').toUpperCase() !== 'SCOPE';
-    const mm = off ? null : m;
-    $('measPanel').innerHTML = ['ch1', 'ch2'].map((n) => mblock(n, mm && mm[n], false)).join('') + (off ? '<p class="hint">Scope idle: readouts appear in scope mode.</p>' : '');
-    $('measCompact').innerHTML = ['ch1', 'ch2'].map((n) => mblock(n, mm && mm[n], true)).join('');
-    if (!$('measPop').hidden) $('measPop').innerHTML = $('measPanel').innerHTML;
-    lastMeas = mm;
+  function renderMeasPop() {
+    // The compact popup contains readouts only, never a copy of device inputs.
+    if (!$('measPop').hidden) $('measPop').innerHTML = ['ch1', 'ch2'].map(n => mblock(n, lastMeas?.[n], false)).join('');
   }
-  $('measCompact').addEventListener('click', (e) => { if (e.target.closest('[data-mexp]')) { const p = $('measPop'); p.hidden = !p.hidden; if (!p.hidden) p.innerHTML = $('measPanel').innerHTML; } });
+  function renderMeas() {
+    lastMeas = live && st.mode?.toUpperCase() === 'SCOPE' && lastScope?.ok ? lastScope.measure || null : null;
+    channelPanels.forEach(({panel, readings}, i) => {
+      const name = 'ch' + (i + 1);
+      const b = lastMeas?.[name];
+      panel.classList.toggle('off', !b?.enabled);
+      readings.innerHTML = mblock(name, b, false, true);
+    });
+    $('measCompact').innerHTML = ['ch1', 'ch2'].map(n => mblock(n, lastMeas?.[n], true)).join('');
+    renderMeasPop();
+  }
+  $('measCompact').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-mexp]')) return;
+    $('measPop').hidden = !$('measPop').hidden;
+    renderMeasPop();
+  });
   $('measPop').addEventListener('click', () => ($('measPop').hidden = true));
   BJ.scopeMeasure = () => lastMeas;
 
@@ -555,12 +636,12 @@
     document.body.classList.toggle('o2-ro', !on);
     $('genQuickStop').disabled = !on || $('genAlert').hidden;
     $('genHint').hidden = !!on;
-    document.querySelectorAll('#pO2 .col.side button, #pO2 .col.side select, #pO2 .col.side input, #modeRow .mode, .sc-quick .sc').forEach((el) => {
+    document.querySelectorAll('#pO2 :is(.col.side, .channel-device) :is(button, select, input), #modeRow .mode, .sc-quick .sc').forEach((el) => {
       if (el.id === 'mStatReset') return;
       el.disabled = !on || !!el.closest('[hidden]');
     });
     if (on && !st.scope_state) {
-      document.querySelectorAll('.ctl-scope :is([data-sc=single], [data-sc=auto], [data-coup], [data-edge], #trMode, #trSrc, #trLevel)').forEach(el => { el.disabled = true; });
+      document.querySelectorAll('.channel-device [data-coup], .ctl-scope :is([data-sc=single], [data-sc=auto], [data-edge], #trMode, #trSrc, #trLevel)').forEach(el => { el.disabled = true; });
     }
     if (st.gen?.running !== false) $('genRun').disabled = true;
   }
