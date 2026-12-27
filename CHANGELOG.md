@@ -6,6 +6,11 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.6.2 - 2026-12-27
+### Fixed
+- Prevent page selection while moving and resizing Composite tiles, including outside the canvas.
+- Preserve the time plot when larger controls wrap on narrow windows.
+
 ## 0.6.1 - 2026-12-27
 ### Changed
 - Align buttons and dropdowns with 34 px icons and use orange scrollbar thumbs throughout the app.

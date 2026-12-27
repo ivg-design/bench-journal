@@ -65,17 +65,33 @@ try {
 
   log('\n== tile drag → snaps to a corner; opacity');
   await api('/api/view/preset/use', { name: 'Scope + microscope PiP + DPS' }); await sleep(1500);
+  const noSelection = () => ev(() => window.getSelection().isCollapsed);
+  check('native selection is disabled only on the preview', await ev(() =>
+    getComputedStyle($('compCanvas')).userSelect === 'none' &&
+    getComputedStyle($('compLabel')).userSelect !== 'none'));
   const fr = await ev(() => { const f = document.querySelector('.pipframe[data-src=dps]').getBoundingClientRect(); const s = document.getElementById('compFrame').getBoundingClientRect(); return { f: [f.x, f.y, f.width, f.height], s: [s.x, s.y, s.width, s.height] }; });
   await page.mouse.move(fr.f[0] + fr.f[2] / 2, fr.f[1] + fr.f[3] / 2); await page.mouse.down();
   await page.mouse.move(fr.s[0] + fr.f[2] / 2 + 10, fr.s[1] + fr.f[3] / 2 + 40, { steps: 12 }); await page.mouse.up(); await sleep(900);
+  check('moving the tile does not select the preview', await noSelection());
   let lay = (await api('/api/view/layout', null, 'GET')).current;
   check('dragging the DPS tile to the top-left snaps it to "tl"', lay.pips.find((p) => p.src === 'dps').corner === 'tl', JSON.stringify(lay.pips.find((p) => p.src === 'dps')));
+  const grip = await page.$eval('.pipframe[data-src=dps] .rz', el => {
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+  await page.mouse.move(...grip); await page.mouse.down();
+  await page.mouse.move(grip[0] + 80, grip[1] + 45, { steps: 8 });
+  check('resize does not create a selection', await noSelection());
+  await page.mouse.up(); await sleep(500);
+  check('resize widened the tile', await page.$eval('.pipframe[data-src=dps]', el =>
+    el.getBoundingClientRect().width) > fr.f[2] + 40);
   const tile = await page.$eval('.pipframe[data-src=dps]', (e) => {
     const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
   });
   await page.mouse.move(...tile); await page.mouse.down();
-  await page.mouse.move(fr.s[0] + fr.s[2] / 2, fr.s[1] + fr.s[3] - 1, { steps: 6 });
+  await page.mouse.move(fr.s[0] + fr.s[2] / 2, fr.s[1] + fr.s[3] + 5, { steps: 6 });
   await page.mouse.up();
+  check('dragging outside the canvas does not select the page', await noSelection());
   check('a free tile stays reachable at the bottom edge', await ev(() => {
     const r = document.querySelector('.pipframe[data-src=dps]').getBoundingClientRect();
     return Math.abs(r.bottom - $('compFrame').getBoundingClientRect().bottom) < 2;

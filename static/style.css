@@ -393,6 +393,7 @@ body.mode-all .camtools select { max-width: 120px }
 .comp-ph select { max-width: 200px } .comp-ph #compLabel { width: 180px }
 .tilectl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mut) } .tilectl b { color: var(--accent) }
 .compstage { position: relative; flex: 1; min-height: 0; margin-top: 8px }
+.compstage, .compstage * { -webkit-user-select: none; user-select: none; -webkit-user-drag: none }
 .compframe { position: absolute }
 .compframe canvas { width: 100%; height: 100%; display: block; border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2) }
 .pipframe { position: absolute; cursor: move; border-radius: 6px; touch-action: none }
@@ -598,6 +599,10 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   body.mode-all .dps-body .setp { flex-flow: row wrap }
   .readouts, body.mode-focus .readouts, body.solo .readouts { grid-template-columns: 1fr 1fr }
   .dmm { flex-wrap: wrap }
+  /* Give wrapped toolbars their own height instead of shrinking the time plot. */
+  body.mode-focus[data-o2mode=DMM] .o2-body .main,
+  body.mode-focus .dmmblk, body.mode-focus #cDmm, body.mode-focus #cDps { flex: 1 0 auto }
+  body.mode-focus :is(#cDmm, #cDps) .plot { min-height: 200px; contain: size }
   body.mode-all .scopeblk { min-height: 440px }
   body.mode-all #stage #pO2, body.mode-focus .o2-body .main { min-height: 580px }
   #modeRow button { padding-inline: 6px }

@@ -223,14 +223,22 @@
     }
     renderTileCtl();
   }
+  // WebKit can start a native canvas selection even with pointer capture.
+  // Keep selection suppression local so labels and journal text remain editable.
+  stage.addEventListener('selectstart', e => e.preventDefault());
+  stage.addEventListener('dragstart', e => e.preventDefault());
   frame.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    const selection = window.getSelection();
+    if (selection?.containsNode(frame, true)) selection.removeAllRanges();
     const f = e.target.closest('.pipframe'); if (!f) { sel = null; renderFrames(); return; }
     const p = layout.pips.find((q) => q.src === f.dataset.src); sel = p.src; f.classList.add('sel');
     const s = frame.clientWidth / W; const [x0, y0, w0] = pipRect(p); const sx = e.clientX, sy = e.clientY;
     const resize = e.target.classList.contains('rz');
     f.setPointerCapture(e.pointerId);
     const mv = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
       const dx = (ev.clientX - sx) / s, dy = (ev.clientY - sy) / s;
       if (resize) p.w = Math.max(0.1, Math.min(0.6, (w0 + dx) / W));
       else { delete p.corner; p.x = (x0 + dx) / W; p.y = (y0 + dy - HEAD) / (HH - HEAD); }
@@ -238,7 +246,9 @@
       if (p.x != null) { p.x = nx / W; p.y = (ny - HEAD) / (HH - HEAD); }
       Object.assign(f.style, { left: nx * s + 'px', top: ny * s + 'px', width: nw * s + 'px', height: nh * s + 'px' });
     };
-    const up = () => {
+    const up = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      f.removeEventListener('lostpointercapture', up);
       f.removeEventListener('pointermove', mv); f.removeEventListener('pointerup', up); f.removeEventListener('pointercancel', up);
       if (!resize && p.x != null) {  // snap to the nearest corner when close to it
         const [x, y, w, h] = pipRect(p); const m = 0.05 * W;
@@ -247,6 +257,7 @@
       }
       renderFrames(); pushLayout();
     };
+    f.addEventListener('lostpointercapture', up);
     f.addEventListener('pointermove', mv); f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
   });
   function renderTileCtl() {
