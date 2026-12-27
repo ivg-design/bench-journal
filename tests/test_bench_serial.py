@@ -29,7 +29,8 @@ def test_command(settings):
         assert {"-T", "-a", "-x", "BatchMode=yes", "StrictHostKeyChecking=yes",
                 "ClearAllForwardings=yes", "ConnectTimeout=5", "ServerAliveInterval=5"} <= set(cmd)
         assert cmd[cmd.index("lab-pc.local"):] == [
-            "lab-pc.local", "python3", "-I", ".local/lib/bench-journal/scope_link.py", action,
+            "lab-pc.local", *(["env", "BJ_SCOPE_LEASE=1"] if action == "serial" else []),
+            "python3", "-I", ".local/lib/bench-journal/scope_link.py", action,
         ] + ([filename] if filename else [])
 
 
@@ -109,7 +110,22 @@ while data := os.read(0, 4096):
         serial.read(1)
 
 
-@pytest.mark.parametrize("banner", [b"", b"BJ-SCOPE 1 2-3:73", b"BJ-SCOPE 2 2-3:73\n",
+@pytest.mark.parametrize("version", [1, 2])
+def test_only_v2_renews_the_remote_lease(child, version):
+    serial = child(f"os.write(1, b'BJ-SCOPE {version} 2-3:73\\n')\n" + r"""
+while data := os.read(0, 4096):
+    os.write(1, data)
+""")
+    try:
+        assert serial.leased == (version == 2) and serial.identity == "2-3:73"
+        serial._renew_at = 0
+        assert serial.read(1) == (b"\n" if version == 2 else b"")
+        assert serial.read(1) == b""
+    finally:
+        serial.close()
+
+
+@pytest.mark.parametrize("banner", [b"", b"BJ-SCOPE 1 2-3:73", b"BJ-SCOPE 3 2-3:73\n",
                                     b"BJ-SCOPE 1 2-3:/dev/path\n", b"x" * 128])
 def test_reject_bad_handshake(child, banner):
     with pytest.raises(OSError, match="identify"):

@@ -585,11 +585,12 @@
       return;
     }
     lastScope = lastGoodScope = sc;
-    lastFrameTime = BJ.localTime(Date.now() / 1000);
+    lastFrameTime = BJ.localTime(sc.at ?? Date.now() / 1000);
     const s = sc.settings || {};
     const labels = [`TB ${fmtTb(parseTbNs(s.timebase))}/div`];
     for (const ch of [1, 2]) if (s['ch' + ch + '_enabled']) labels.push(`CH${ch} ${fmtVd(vdMv(s['ch' + ch + '_vdiv']))}/div`);
     if (s.running != null) labels.push(s.running ? 'RUN' : 'STOP');
+    if (s.running && s.age_ms > 3000) labels.push('Last frame ' + lastFrameTime);
     $('scInfo').textContent = labels.join(' · ');
     $('scInfo').title = 'Device settings. Numbered tags show channel zero at the default LCD positions. Mid marks the record midpoint. Custom device positions are unavailable over USB.';
     scopeChart.render();

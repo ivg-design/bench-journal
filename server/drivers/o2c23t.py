@@ -52,6 +52,8 @@ BAUD = 115200
 WRITE_GAP_S = 0.03
 STATUS_PROBE_TIMEOUT_S = 0.1
 STATUS_RETRY_S = 15.0
+SILENCE_PROBE_S = 8.0
+PROBE_RETRY_S = 3.0
 APP_NAME = "Bench Journal direct"
 
 # KEY:<name> values the Open2C23T client sends: its 14 remote keys (index.html data-key) and the long presses
@@ -534,6 +536,7 @@ class O2C23TDirect:
                 "port": self._port, "usb_id": self._usb_id, "emulator": self._emulator}
         if self._bench_pc:
             link["usb_instance"] = getattr(self._ser, "identity", None)
+            link["leased"] = getattr(self._ser, "leased", False)
         return link
 
     async def connect(self, port=None):
@@ -583,12 +586,13 @@ class O2C23TDirect:
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "cmd": "connect", "error": "open_failed", "port": p,
                         "message": f"cannot open {p}: {e}"}
-            self._ser = ser
-            self._port = p
-            self._usb_id = pick.get("usb_id")
-            self._emulator = emulator
-            self._reset_telemetry()
-            self._stop.clear()
+            with self._tlock:
+                self._ser = ser
+                self._port = p
+                self._usb_id = pick.get("usb_id")
+                self._emulator = emulator
+                self._reset_telemetry()
+                self._stop.clear()
             self._reader = threading.Thread(target=self._read_loop, args=(ser,), name="o2c23t-reader", daemon=True)
             self._reader.start()
             # As the app does on connect: identity and generator state.
@@ -712,7 +716,7 @@ class O2C23TDirect:
     def _read_loop(self, ser):
         buf = ""
         err = None
-        while not self._stop.is_set():
+        while self._ser is ser and not self._stop.is_set():
             try:
                 data = ser.read(ser.in_waiting or 1)
             except Exception as e:  # noqa: BLE001  (unplugged, network USB link dropped, closed)
@@ -729,24 +733,30 @@ class O2C23TDirect:
                 line = line.strip()
                 if line and len(line) <= 4096:
                     try:
-                        self._on_line(line)
+                        self._on_line(line, ser)
                     except (ValueError, OverflowError):
                         continue  # ignore malformed numeric telemetry, keep the reader alive
         if err is not None and not self._stop.is_set() and self._ser is ser:
-            self._stop.set()
+            self._call_loop(self._lost, ser, str(err))
             try:
                 ser.close()
             except Exception:  # noqa: BLE001
                 pass
-            port = self._port
-            with self._tlock:
-                self._reset_telemetry()
-            self._call_loop(self._emit, {"type": "disconnected", "port": port, "message": str(err)})
+
+    def _lost(self, ser, message):
+        # A new connection can have the same port name as the previous reader.
+        # Finish on the event loop, guarded by the exact transport instance.
+        with self._tlock:
+            if ser is not self._ser or self._stop.is_set():
+                return
+            self._stop.set()
+            self._reset_telemetry()
+        self._emit({"type": "disconnected", "port": self._port, "message": message})
 
     def _write_line(self, cmd):
         with self._wlock:
             ser = self._ser
-            if ser is None or not ser.is_open:
+            if ser is None or not ser.is_open or self._stop.is_set():
                 raise Refusal("send_failed", "port is closed")
             gap = WRITE_GAP_S - (time.monotonic() - self._last_write)
             if gap > 0:
@@ -764,17 +774,20 @@ class O2C23TDirect:
 
     # ---- telemetry
     def _reset_telemetry(self):
-        self.t = {"ver": None, "upd": None, "mode": None, "modeAt": 0, "lastDataMode": None, "dataAt": 0,
+        self.t = {"probeAt": time.monotonic() + SILENCE_PROBE_S, "missed": False,
+                  "ver": None, "upd": None, "mode": None, "modeAt": 0, "lastDataMode": None, "dataAt": 0,
                   "dmm": None, "dmmState": None, "scope": None, "scopeState": None, "stateRetryAt": {},
                   "wave": {1: None, 2: None}, "waveAt": 0, "frame": None, "pending": None,
                   "gen": None, "genAt": 0, "genMod": None, "duty": None, "dutyAt": 0, "freq": None, "shot": None}
 
-    def _on_line(self, line):
+    def _on_line(self, line, ser=None):
         """Reader thread: parse, keep the latest state, then hand the line to the loop for waiters/events."""
         now = time.time()
         parts = [s.strip() for s in line.split(",")]
         ev = None
         with self._tlock:
+            if ser is not None and (self._ser is not ser or self._stop.is_set()):
+                return
             t = self.t
             if line.startswith("$MODE,"):
                 m = parts[1].upper() if len(parts) > 1 else ""
@@ -864,6 +877,10 @@ class O2C23TDirect:
                                   "tb": s["timebase"], "v1": s["ch1_vdiv"], "v2": s["ch2_vdiv"],
                                   "ch1En": s["ch1_enabled"], "ch2En": s["ch2_enabled"],
                                   "wave1": w[1], "wave2": w[2]}
+            if line.startswith(("$SCOPE,", "$WAVE,", "$DMM,", "$GEN,", "$MODE,", "$SHOT,",
+                                "$DMMSTATE,", "$SCOPESTATE,", "$DUTY,")) or (line.startswith("$VER,") and t["ver"]):
+                t["probeAt"] = time.monotonic() + SILENCE_PROBE_S
+                t["missed"] = False
         self._call_loop(self._dispatch, line, ev, t, now)
 
     def _call_loop(self, fn, *args):
@@ -987,12 +1004,33 @@ class O2C23TDirect:
                 delay = 0.8 if reply else (STATUS_RETRY_S if prefix == "$DUTY," else 1.5)
                 t["stateRetryAt"][query] = time.monotonic() + delay
 
+    async def _check_silence(self, t):
+        # A quiet HOLD or DMM is legitimate. Only probe idle links, never
+        # interrupt SHOT or use the optional extended status queries as proof.
+        if self._queue.locked() or time.monotonic() < t["probeAt"]:
+            return
+        async with self._queue:
+            ser = self._ser
+            if t is not self.t or not self._connected():
+                return
+            await self._query_state("VER?", "$VER,", timeout=1.0)
+            with self._tlock:
+                if t is not self.t or time.monotonic() < t["probeAt"]:
+                    return  # A version reply or other telemetry proved liveness.
+                if not t["missed"]:
+                    t.update(missed=True, probeAt=time.monotonic() + PROBE_RETRY_S)
+                    return
+            self._lost(ser, "No telemetry or reply to two 2C23T version queries")
+            await asyncio.to_thread(self._close)
+
     async def _run(self, cmd, req):
         t = self.t
         if cmd == "ping":
             return {"app": self._app_block()}
 
         if cmd == "status":
+            self._require_connected()
+            await self._check_silence(t)
             self._require_connected()
             # Some firmware streams data but omits the optional state replies.
             # Leave those settings unknown. The reader still accepts late replies.
@@ -1052,7 +1090,7 @@ class O2C23TDirect:
                 raise Refusal("no_data", "no complete $SCOPE/$WAVE frame with an enabled channel")
             csv_p = safe_out_path(req["csv"], ".csv") if req.get("csv") else None
             png_p = safe_out_path(req["png"], ".png") if req.get("png") else None
-            out = {"scope": public_scope(snap["scope"]), "scope_state": snap["state"],
+            out = {"scope": public_scope(snap["scope"]), "scope_state": snap["state"], "frame_ts": snap["takenAt"],
                    "wave_age_ms": int(_now_ms() - snap["takenAt"] * 1000)}
             if csv_p:
                 data = capture_to_csv(snap)

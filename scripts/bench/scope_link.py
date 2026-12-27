@@ -9,11 +9,23 @@ import stat
 import subprocess
 import sys
 import termios
+import time
 
 SYS = Path("/sys/class")
 DEV = Path("/dev")
 NAME = re.compile(r"IMG_(?:0[1-9]|[1-9][0-9])\.BMP", re.I | re.ASCII)
 BMP_SIZE = 66 + 320 * 240 * 2
+LEASE_S = 45.0
+OUTPUT_TIMEOUT_S = 2.0
+WRITE_GAP_S = 0.030
+PACKET_BYTES = 64  # includes the terminating LF
+# Validate command syntax before forwarding. The driver checks key names, modes and value ranges.
+COMMAND = re.compile(
+    rb"VER\?|UPD\?|SHOT|(?:MODE|KEY):[A-Z][A-Z0-9_]*"
+    rb"|DMM:(?:\?|(?:HOLD|REL):[01])"
+    rb"|SCOPE:(?:STATE\?|FREQ\?|RUN|STOP|AUTO|(?:TB|CH[12]):[+-]|(?:COUP|CH):[12],[01]|TRIG:[0-3],[12],[01],\d+)"
+    rb"|GEN:(?:\?|DUTY:\?|RUN|STOP|(?:FREQ|AMP|DUTY|WAVE):\d+|SWEEP:\d+,\d+,\d+,\d+|FM:\d+,\d+,\d+)"
+)
 
 
 def require(ok, message):
@@ -44,9 +56,18 @@ def check_fd(fd, node, kind):
             "USB node changed")
 
 
-def forward(target, data):
+def forward(target, data, *, deadline=None):
     while data:
-        sent = os.write(target, data)
+        if deadline is not None:
+            require(time.monotonic() < deadline, "Scope SSH output stalled")
+        try:
+            sent = os.write(target, data)
+        except BlockingIOError:
+            if deadline is None:
+                raise
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and select.select([], [target], [], remaining)[1], "Scope SSH output stalled")
+            continue
         require(sent > 0, "Short write")
         data = data[sent:]
 
@@ -54,25 +75,50 @@ def forward(target, data):
 def serial_link(tty, usb, identity):
     import serial
 
+    leased = os.environ.get("BJ_SCOPE_LEASE") == "1"
     with serial.Serial(str(DEV / tty.name), 115200, timeout=0, write_timeout=2, exclusive=True) as line:
         fd = line.fileno()
         check_fd(fd, tty, stat.S_ISCHR)
         require(device() == (tty, usb, identity), "Scope changed during open")
         fcntl.ioctl(fd, termios.TIOCEXCL)
         line.reset_input_buffer()
-        forward(1, f"BJ-SCOPE 1 {identity}\n".encode("ascii"))
-        # No listener, command queue or replay. SSH EOF releases the UART immediately.
+        # A stalled SSH consumer must not hold the exclusive tty indefinitely.
+        os.set_blocking(1, False)
+        hello = f"BJ-SCOPE {2 if leased else 1} {identity}\n".encode("ascii")
+        forward(1, hello, deadline=time.monotonic() + OUTPUT_TIMEOUT_S)
+        expires = time.monotonic() + LEASE_S if leased else None
+        fragment = b""
+        next_write = 0.0
         while True:
-            ready, _, _ = select.select([0, fd], [], [])
+            remaining = expires - time.monotonic() if leased else None
+            if leased and remaining <= 0:
+                return
+            ready, _, _ = select.select([0, fd], [], [], remaining)
+            if not ready or (leased and time.monotonic() >= expires):
+                return
             if 0 in ready:
-                data = os.read(0, 4096)
+                data = os.read(0, PACKET_BYTES)
                 if not data:
-                    return
-                line.write(data)
+                    return  # Discard any partial command on EOF.
+                if leased:
+                    expires = time.monotonic() + LEASE_S
+                # SSH can split or combine writes. The scope consumes one command per USB packet.
+                *commands, fragment = (fragment + data).split(b"\n")
+                require(len(fragment) < PACKET_BYTES, "Oversized scope command")
+                for cmd in commands:
+                    if not cmd:  # Client keepalive, never sent to USB.
+                        continue
+                    require(len(cmd) < PACKET_BYTES and COMMAND.fullmatch(cmd), "Invalid scope command")
+                    delay = next_write - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
+                    require(line.write(cmd + b"\n") == len(cmd) + 1, "Short scope write")
+                    next_write = time.monotonic() + WRITE_GAP_S
             if fd in ready:
                 data = os.read(fd, 8192)
                 require(data, "Scope disconnected")
-                forward(1, data)
+                deadline = time.monotonic() + OUTPUT_TIMEOUT_S
+                forward(1, data, deadline=min(deadline, expires) if leased else deadline)
 
 
 def storage(usb):

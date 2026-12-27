@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.8.1 - 2026-12-27
+### Changed
+- Keep Bench PC serial commands intact across SSH, release abandoned connections and detect silent links without retrying device writes.
+
 ## 0.8.0 - 2026-12-27
 ### Changed
 - Timestamp 2C23T screenshots at request or device save confirmation. Import front-panel saves into an active Journal without polling the drive.

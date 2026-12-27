@@ -27,7 +27,8 @@ await drv.release()
 ```
 
 Events: `{"type":"mode","value":"SCOPE"}` (only when the device's announced mode changes),
-`{"type":"connected","port"}` and `{"type":"disconnected","port","message"}` (read error or unplug).
+`{"type":"screen_saved","port","at"}` (unclaimed save confirmation with host receipt time),
+`{"type":"connected","port"}` and `{"type":"disconnected","port","message"}` (read error, unplug or two failed liveness probes).
 
 ## Connect
 

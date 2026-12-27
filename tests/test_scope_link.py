@@ -49,7 +49,7 @@ def link(tmp_path, monkeypatch):
         O_RDONLY=os.O_RDONLY, O_EXCL=os.O_EXCL, O_NOFOLLOW=os.O_NOFOLLOW, O_NONBLOCK=os.O_NONBLOCK,
         major=os.major, minor=os.minor, open=Mock(return_value=42), close=Mock(),
         fstat=Mock(return_value=SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(8, 0))),
-        read=Mock(), write=Mock(side_effect=lambda fd, data: len(data)),
+        read=Mock(), write=Mock(side_effect=lambda fd, data: len(data)), set_blocking=Mock(), environ={},
     )
     helper.subprocess = SimpleNamespace(check_output=Mock(return_value=b""))
     helper.fcntl = SimpleNamespace(ioctl=Mock())
@@ -159,16 +159,137 @@ def test_replug_during_read_discards_result(link):
     link.os.write.assert_not_called()
 
 
-def test_uart_identity_and_ssh_eof(link):
+@pytest.fixture
+def uart(link):
     port = sys.modules["serial"].Serial
     line = port.return_value.__enter__.return_value
     line.fileno.return_value = 43
+    line.write.side_effect = len
     link.os.fstat.return_value = SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=os.makedev(4, 0))
+    yield line
+    port.return_value.__exit__.assert_called_once()
+
+
+def test_uart_identity_and_ssh_eof(link, uart):
     link.select.select.side_effect = [([0, 43], [], []), ([0], [], [])]
     link.os.read.side_effect = [b"VER?\n", b"$VER,1,2\n", b""]
     link.main(["serial"])
-    port.assert_called_once_with(str(link.DEV / "ttyACM0"), 115200, timeout=0, write_timeout=2, exclusive=True)
+    sys.modules["serial"].Serial.assert_called_once_with(str(link.DEV / "ttyACM0"), 115200, timeout=0,
+                                                         write_timeout=2, exclusive=True)
     link.fcntl.ioctl.assert_called_once_with(43, link.termios.TIOCEXCL)
-    line.write.assert_called_once_with(b"VER?\n")
+    link.os.set_blocking.assert_called_once_with(1, False)
+    uart.write.assert_called_once_with(b"VER?\n")
     assert link.os.write.call_args_list == [call(1, b"BJ-SCOPE 1 2-3.1:73\n"), call(1, b"$VER,1,2\n")]
-    port.return_value.__exit__.assert_called_once()
+
+
+def test_ssh_framing_and_usb_write_gap(link, uart):
+    clock = Mock(return_value=0.0)
+
+    def sleep(delay):
+        clock.return_value += delay
+
+    link.time = SimpleNamespace(monotonic=clock, sleep=sleep)
+    writes = []
+
+    def write(data):
+        writes.append((clock(), data))
+        return len(data)
+
+    uart.write.side_effect = write
+    link.select.select.return_value = ([0], [], [])
+    link.os.read.side_effect = [b"\nVE", b"R?\nGEN:?\n\nSCOPE:TB:", b"+\nKEY:CH1_LONG\nSHO", b""]
+    link.main(["serial"])
+    assert writes == [(0, b"VER?\n"), (0.03, b"GEN:?\n"), (0.06, b"SCOPE:TB:+\n"), (0.09, b"KEY:CH1_LONG\n")]
+    assert all(c.args[-1] is None for c in link.select.select.call_args_list)  # legacy client, no lease
+
+
+def test_driver_command_syntax(link):
+    commands = (
+        b"VER? UPD? SHOT MODE:DMM MODE:DCV KEY:F2_LONG DMM:? DMM:HOLD:1 DMM:REL:0 "
+        b"SCOPE:STATE? SCOPE:FREQ? SCOPE:RUN SCOPE:STOP SCOPE:AUTO SCOPE:TB:+ SCOPE:CH2:- "
+        b"SCOPE:COUP:2,1 SCOPE:CH:1,0 SCOPE:TRIG:2,1,1,255 GEN:? GEN:DUTY:? GEN:RUN GEN:STOP "
+        b"GEN:FREQ:2000000 GEN:AMP:33 GEN:WAVE:15 GEN:DUTY:99 GEN:SWEEP:2,9999,1000000,2000000 GEN:FM:0,0,10"
+    )
+    for cmd in commands.split():
+        assert link.COMMAND.fullmatch(cmd) and len(cmd) < link.PACKET_BYTES
+
+
+@pytest.mark.parametrize("chunks", [
+    [b"VER?\r\n"], [b"GEN:\xff\n"], [b"SHOT\x00\n"], [b"BAD\n"], [b"MODE:NOT VALID\n"],
+    [b"GEN:RUNGEN:STOP\n"], [b"SCOPE:TRIG:1,2\n"], [b"DMM:REL:\n"],
+    [b"KEY:" + b"X" * 60], [b"KEY:" + b"X" * 59, b"Y\n"],
+])
+def test_reject_invalid_or_oversized_commands(link, uart, chunks):
+    link.select.select.return_value = ([0], [], [])
+    link.os.read.side_effect = chunks
+    with pytest.raises(OSError, match="scope command"):
+        link.main(["serial"])
+    uart.write.assert_not_called()
+
+
+def test_short_uart_write_is_not_retried(link, uart):
+    link.select.select.return_value = ([0], [], [])
+    link.os.read.return_value = b"SHOT\n"
+    uart.write.side_effect = [2]
+    with pytest.raises(OSError, match="Short scope write"):
+        link.main(["serial"])
+    uart.write.assert_called_once_with(b"SHOT\n")
+
+
+def test_lease_only_client_input_renews_even_with_continuous_telemetry(link, uart):
+    link.os.environ["BJ_SCOPE_LEASE"] = "1"
+    clock = Mock(return_value=0.0)
+    link.time = SimpleNamespace(monotonic=clock)
+    events = iter([(20, [43]), (40, [0]), (70, [43]), (84, [43]), (85, [])])
+    timeouts = []
+
+    def select(read, write, errors, timeout):
+        timeouts.append(timeout)
+        clock.return_value, ready = next(events)
+        return ready, [], []
+
+    link.select.select.side_effect = select
+    link.os.read.side_effect = [b"data", b"\n", b"data", b"data"]
+    link.main(["serial"])
+    assert timeouts == [45, 25, 45, 15, 1]
+    assert link.os.write.call_args_list == [call(1, b"BJ-SCOPE 2 2-3.1:73\n")] + [call(1, b"data")] * 3
+    uart.write.assert_not_called()
+
+
+def test_expired_lease_discards_late_command(link, uart):
+    link.os.environ["BJ_SCOPE_LEASE"] = "1"
+    clock = Mock(return_value=0.0)
+    link.time = SimpleNamespace(monotonic=clock)
+
+    def wake_after_deadline(*args):
+        clock.return_value = 46.0
+        return [0, 43], [], []
+
+    link.select.select.side_effect = wake_after_deadline
+    link.os.read.return_value = b"SHOT\n"
+    link.main(["serial"])
+    link.os.read.assert_not_called()
+    uart.write.assert_not_called()
+
+
+def test_stalled_ssh_output_has_one_deadline_and_releases_tty(link, uart):
+    clock = Mock(return_value=0.0)
+    link.time = SimpleNamespace(monotonic=clock)
+    link.os.write.side_effect = [len(b"BJ-SCOPE 1 2-3.1:73\n"), 1, BlockingIOError(), 1, BlockingIOError()]
+    link.os.read.return_value = b"data"
+    timeouts = []
+
+    def select(read, write, errors, timeout):
+        if read:
+            return [43], [], []
+        assert write == [1]
+        timeouts.append(timeout)
+        clock.return_value += 1.0
+        return [], [1] if len(timeouts) == 1 else [], []
+
+    link.select.select.side_effect = select
+    with pytest.raises(OSError, match="SSH output stalled"):
+        link.main(["serial"])
+    assert timeouts == [2, 1]
+    assert [c.args[1] for c in link.os.write.call_args_list[1:]] == [b"data", b"ata", b"ata", b"ta"]
+    uart.write.assert_not_called()

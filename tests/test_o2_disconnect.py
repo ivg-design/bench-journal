@@ -105,3 +105,72 @@ async def test_poll_only_loss_broadcasts_offline_state_with_control_off(bench):
     finally:
         poll.cancel()
         await asyncio.gather(poll, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_old_reader_cannot_reset_replacement_on_same_port():
+    from drivers.o2c23t import O2C23TDirect
+    from drivers.bench_serial import PORT
+    d = O2C23TDirect(on_event=Mock(), bench_pc=True)
+    d._bind_loop()
+    d._port = PORT
+    old = d._ser = Mock(is_open=True)
+    # The old USB/SSH reader has queued a callback just before reconnection.
+    d._call_loop(d._lost, old, "old transport ended")
+    d._ser = Mock(is_open=True)
+    d._on_line("$VER,2026.12.10,HW4.0", d._ser)
+    d._on_line("$VER,old,HW2", old)
+    await asyncio.sleep(0)
+    assert d.info()["connected"] and d.t["ver"]["hw"] == "HW4.0"
+    d.on_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["silent", "version", "telemetry", "busy"])
+async def test_watchdog_uses_only_idle_version_queries_and_never_replays(response):
+    from drivers.o2c23t import O2C23TDirect
+    from drivers.bench_serial import PORT
+    d = O2C23TDirect(on_event=Mock(), bench_pc=True)
+    d._bind_loop()
+    d._port = PORT
+    transport = d._ser = Mock(is_open=True)
+    sent = []
+
+    async def probe(query, prefix, timeout):
+        assert query == "VER?" and prefix == "$VER,"
+        sent.append(query)
+        if len(sent) == 2:
+            if response == "version":
+                d._on_line("$VER,2026.12.10,HW4.0")
+            elif response == "telemetry":
+                d._on_line("$MODE,SCOPE")
+
+    d._query_state = probe
+    assert (await d.call({"cmd": "status"}))["ok"] and not sent
+    d.t["probeAt"] = 0
+    if response == "busy":
+        async with d._queue:
+            assert (await d.call({"cmd": "status"}))["connected"]
+        assert not sent
+        return
+    assert (await d.call({"cmd": "status"}))["connected"]
+    assert (await d.call({"cmd": "status"}))["connected"]
+    assert sent == ["VER?"]
+    d.t["probeAt"] = 0
+    await d._check_silence(d.t)
+    assert sent == ["VER?", "VER?"]
+    if response == "silent":
+        assert not d.info()["connected"]
+        assert d.on_event.call_args.args[0]["type"] == "disconnected"
+        transport.close.assert_called_once()
+    else:
+        assert d.info()["connected"] and not d.t["missed"]
+        transport.close.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cached_frame_retains_acquisition_timestamp(bench):
+    bench.o2.scope = AsyncMock(return_value={"ok": True, "scope": {}, "frame_ts": 12345.6})
+    for _ in range(2):
+        await bench.fetch_scope()
+        assert bench.state["scope"]["at"] == 12345.6

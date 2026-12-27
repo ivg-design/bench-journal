@@ -34,7 +34,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 log = logging.getLogger("bench")
 
@@ -445,7 +445,8 @@ class Bench:
         else:
             r.setdefault("scope_state", (self.state["o2"].get("status") or {}).get("scope_state"))
             self.scope_full, chans, meas = self.scope_data(r)
-            self.state["scope"] = {"ok": True, "settings": r.get("scope"), "channels": chans, "measure": meas, "at": now()}
+            self.state["scope"] = {"ok": True, "settings": r.get("scope"), "channels": chans, "measure": meas,
+                                   "at": r.get("frame_ts") or now()}
         self.broadcast({"type": "scope", "scope": self.state["scope"]})
 
     # ------------------------------------------------------------------ recordings

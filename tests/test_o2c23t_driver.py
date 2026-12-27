@@ -473,9 +473,9 @@ async def test_scopeset_rejects_cached_scope_without_new_frame(scope_without_sta
     dev = scope_without_state
     on_line = dev._on_line
 
-    def drop_frames(line):
+    def drop_frames(line, ser=None):
         if not line.startswith(("$SCOPE,", "$WAVE,")):
-            on_line(line)
+            on_line(line, ser)
 
     monkeypatch.setattr(dev, "_on_line", drop_frames)
     # Even a matching CH2 flag from before the command is not a read-back.
@@ -611,9 +611,14 @@ async def test_scope_csv_png_and_path_guards(dev, tmp_path):
     assert lines[0] == "Zeit_ns;CH1_mV;CH2_mV" and lines[-1] == "" and len(lines) == 302
     assert lines[1].startswith("0;") and lines[300].startswith("12000000;")
     assert any("," in l for l in lines[1:]) and "." not in text
-    vals = [float(x.replace(",", ".")) for x in lines[5].split(";")[1:]]
-    assert abs(vals[0] - raw_to_mv(dev.t["wave"][1][4], 1000)) <= 0.05
-    assert abs(vals[1] - raw_to_mv(dev.t["wave"][2][4], 500)) <= 0.05
+    # Decimal keeps an exact half-step (e.g. -508.95 to -508.9) at the
+    # inclusive 0.05 mV limit for every sample, regardless of emulator phase.
+    from decimal import Decimal
+    for index, line in enumerate(lines[1:-1]):
+        _, ch1, ch2 = line.split(";")
+        for ch, cell, scale in ((1, ch1, 1000), (2, ch2, 500)):
+            raw = r["capture_channels"][f"ch{ch}"]["raw"][index]
+            assert abs(Decimal(cell.replace(",", ".")) - Decimal(str(raw_to_mv(raw, scale)))) <= Decimal("0.05")
     img = Image.open(png_p)
     assert img.format == "PNG" and img.size == (1200, 800)
     px = img.convert("RGB").getpixel((5, 5))

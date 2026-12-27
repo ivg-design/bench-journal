@@ -44,6 +44,11 @@ A valid response starts with `BJ-SCOPE 1` and the USB instance. An empty image l
 The helper refuses ambiguous devices, a mounted disk, an unexpected model or size, and a USB
 instance change. It has no file-write command. The scope firmware performs the save.
 
+When upgrading from 0.7.0, replace the Linux `scope_link.py` with the updated copy using
+the same install command. Reconnect in Bench Journal. The udev rule is unchanged.
+Old and new clients can connect to either helper. For the connection timeout protection,
+use 0.8.1 or newer on both ends and check that `link.o2.leased` is true in `/api/state`.
+
 ## Configure the Mac
 
 Use a verified SSH alias with a known host key and working noninteractive authentication.
@@ -64,6 +69,15 @@ The backend choice persists. Auto-connect is optional. **Release** closes the SS
 suppresses auto-connect until you reconnect or restart the server. A lost connection clears
 control and leaves previous readings available for review. Check the actual instrument output
 before resuming control. The link sends no output commands on reconnect.
+
+The helper splits SSH input into complete commands and spaces the USB writes at least
+30 ms apart. An incomplete command is discarded when the stream ends. Every ten seconds
+the Mac renews the connection using a blank line that the helper consumes locally. If the
+Mac disappears, the new helper releases the port after 45 seconds without client input,
+even if the scope is still streaming. A blocked SSH output pipe also has a write timeout.
+After eight seconds without device messages the app checks the link with a read-only
+`VER?` when the command queue is idle. Two unanswered probes with no intervening data
+take the link offline. Auto-connect can then reconnect in read-only mode.
 
 ## Troubleshooting and removal
 

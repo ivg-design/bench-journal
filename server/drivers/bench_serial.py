@@ -17,6 +17,7 @@ PORT = "ssh:2c23t"
 _SCREENSHOT = re.compile(r"IMG_(?:0[1-9]|[1-9][0-9])\.BMP", re.I | re.ASCII)
 _HELLO_TIMEOUT = 8.0
 _WRITE_TIMEOUT = 2.0
+_RENEW_S = 10.0
 
 
 def _trusted_file(path: Path):
@@ -49,7 +50,8 @@ def ssh_command(action: str, filename: str | None = None) -> list[str]:
         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none",
         "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
-        host, "python3", "-I", ".local/lib/bench-journal/scope_link.py", action,
+        host, *(["env", "BJ_SCOPE_LEASE=1"] if action == "serial" else []),
+        "python3", "-I", ".local/lib/bench-journal/scope_link.py", action,
     ] + ([filename] if filename else [])
 
 
@@ -65,6 +67,7 @@ class BenchSerial:
         try:
             os.set_blocking(self._proc.stdin.fileno(), False)
             self.identity = self._handshake()
+            self._renew_at = time.monotonic() + _RENEW_S
         except BaseException:
             self.close()
             raise
@@ -81,10 +84,11 @@ class BenchSerial:
             line += byte
             if not byte or byte == b"\n":
                 break
-        match = re.fullmatch(rb"BJ-SCOPE 1 ([0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+)\n", line)
+        match = re.fullmatch(rb"BJ-SCOPE ([12]) ([0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+)\n", line)
         if not match:
             raise OSError("Scope SSH link failed to identify the 2C23T")
-        return match[1].decode("ascii")
+        self.leased = match[1] == b"2"
+        return match[2].decode("ascii")
 
     @property
     def is_open(self) -> bool:
@@ -100,6 +104,11 @@ class BenchSerial:
     def read(self, n: int) -> bytes:
         if n < 0:
             raise ValueError("Negative read size")
+        # The reader runs even with no telemetry. Only the v2 helper consumes
+        # a blank line locally, keeping idle sessions alive without USB traffic.
+        if self.leased and time.monotonic() >= self._renew_at:
+            self.write(b"\n")
+            self._renew_at = time.monotonic() + _RENEW_S
         try:
             with self._reading:
                 if self._closed:
