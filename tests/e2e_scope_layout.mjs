@@ -55,6 +55,8 @@ try {
         BJ.emit('o2', { o2: { ...meter, status: { ...meter.status, mode: 'SCOPE', scope: settings, scope_state: null } } });
         BJ.emit('scope', { scope: { ok: true, settings, channels, measure } });
       };
+      document.activeElement.blur();
+      document.getElementById('pO2').scrollTop = 0;
       chart.resetView();
       replay(false);
       await document.fonts.ready;

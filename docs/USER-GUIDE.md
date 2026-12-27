@@ -93,7 +93,8 @@ server starts. The mode buttons send commands to the instrument. Following the d
 - In **Zoom** (**View** on time charts), use the X and Y −/+ buttons or drag each zoom slider independently. The sliders run from
   1× to 50× with stops every 5×. X changes the time span and Y changes the vertical scale.
   The separate position slider and mini-map move through the record. Wheel zooms X, Shift-wheel
-  zooms Y and Shift-drag pans. Reset restores both axes. These controls leave acquisition settings
+  zooms Y and Shift-drag pans horizontally. **Hold Space and drag** inside the plot to move it in
+  both directions. This works at 1× and while disconnected. **Reset** restores both axes. These controls leave acquisition settings
   and cursor values unchanged.
 - **Hold:** ⏸ or `H` freezes the view while logging continues.
 - **Markers:** click in ⌖ mode, or hover and press `M`. Each one records its values. The strip shows the last two

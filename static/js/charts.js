@@ -29,6 +29,17 @@ function zoomControls(axis, listId) {
     <output data-factor="${axis}">1×</output></span>`;
 }
 let uidN = 0;
+let spacePanChart = null;
+function releaseSpacePan() {
+  const chart = spacePanChart;
+  if (!chart) return;
+  spacePanChart = null;
+  chart.endPan?.();
+  chart.u.over.style.cursor = '';
+}
+window.addEventListener('keyup', e => { if (e.key === ' ' || e.code === 'Space') releaseSpacePan(); });
+window.addEventListener('blur', releaseSpacePan);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseSpacePan(); });
 
 class ChartBox {
   constructor(el, opts) {
@@ -36,7 +47,7 @@ class ChartBox {
     this.time = opts.time !== false;
     this.windowKey = localStorage.getItem(`bj.win.${this.id}`) || (this.time ? '1m' : null);
     this.hold = false; this.xRange = null; this.yManual = {}; this.yView = {}; this.mode = null; this.hover = false; this.sessionRows = null;
-    this.yZoom = 1; this.yPan = {};
+    this.yZoom = 1; this.yPan = {}; this.panRanges = {};
     this.cur = { mode: 'off', x1: null, x2: null, y1: null, y2: null, ych: opts.yChoices ? opts.yChoices[0].key : null, snap: 'off', active: 'x1' };
     el.innerHTML = '';
     const tb = this.tb = document.createElement('div'); tb.className = 'ctool';
@@ -156,14 +167,14 @@ class ChartBox {
     over.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     over.addEventListener('mousedown', (e) => this.onDown(e), true);
     over.addEventListener('mousemove', (e) => this.onHoverMove(e));
-    over.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); this.resetView(); }, true);
+    over.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); if (!this.panClick) this.resetView(); }, true);
   }
 
   fit() { if (this.u) this.u.setSize({ width: Math.max(100, this.plotEl.clientWidth), height: Math.max(60, this.plotEl.clientHeight) }); }
 
   yRange(k, mn, mx) {
     const [lo, hi] = this.baseY(k, mn, mx);
-    if (this.yZoom === 1) return [lo, hi];
+    if (this.yZoom === 1 && !this.yPan[k]) return [lo, hi];
     // Zoom both scope channels about their own zero markers. For a pointer
     // gesture retain the requested window as a fraction of the unzoomed span.
     const mid = (lo + hi) / 2 + this.yOffset(k) * (hi - lo);
@@ -181,6 +192,9 @@ class ChartBox {
   }
   baseY(k, mn, mx) {
     if (this.yManual[k]) return this.yManual[k];
+    // The DMM's main scale can change units when browsing older samples.
+    const pinned = this.panRanges[k === 'y' && this.dmmUnit || k];
+    if (pinned) return pinned;
     const dev = this.o.deviceY && this.o.deviceY(k);
     if (dev) {
       const { vdiv, off = 0 } = this.yView[k] || dev;
@@ -229,7 +243,7 @@ class ChartBox {
     if (!this.u) return;
     const src = this.o.mirror && BJ.charts[this.markId];
     if (src) {
-      for (const k of ['xRange', 'yManual', 'yView', 'yZoom', 'yPan', 'windowKey', 'sessionRows', 'cur', 'hold', '_held', '_heldAt', 'disconnectedAt']) this[k] = src[k];
+      for (const k of ['xRange', 'yManual', 'yView', 'yZoom', 'yPan', 'panRanges', 'windowKey', 'sessionRows', 'cur', 'hold', '_held', '_heldAt', 'disconnectedAt']) this[k] = src[k];
       src.u.series.forEach(({ show }, i) => {
         if (i && this.u.series[i].show !== show) this.u.setSeries(i, { show });
       });
@@ -302,7 +316,7 @@ class ChartBox {
     else if (t.dataset.ci) this.onCursorInput(t);
   }
   setHold(h) { this.hold = h; this._heldAt = h ? (this.disconnectedAt ?? Date.now() / 1000) : null; if (!h) this._held = null; this.tb.querySelector('[data-c=hold]').classList.toggle('on', h); this.render(); }
-  resetYZoom() { this.yZoom = 1; this.yPan = {}; }
+  resetYZoom() { this.yZoom = 1; this.yPan = {}; this.panRanges = {}; }
   toggleY(force) {
     const span = this.tb.querySelector('.ylim'); const btn = this.tb.querySelector('[data-c=y]');
     const show = force ?? span.hidden;
@@ -361,7 +375,7 @@ class ChartBox {
       else this.zoomX(this.zoomFactor() / factor);
     } else {
       this.yZoom = factor;
-      if (factor === 1) this.yPan = {};
+      if (factor === 1) this.resetYZoom();
       this.render();
     }
   }
@@ -371,13 +385,18 @@ class ChartBox {
     const c = center ?? (min + max) / 2; const half = (max - min) / 2 * f;
     this.setXRange(c - half, c + half);
   }
-  setXRange(a, b) {
+  setXRange(a, b, free = false) {
     if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return;
     const full = this.fullX();
     if (full && !this.time) {
       const span = Math.min(b - a, full[1] - full[0]);
-      if (span >= (full[1] - full[0]) * 0.999) { this.xRange = null; this.render(); return; }
-      a = Math.max(full[0], Math.min(a, full[1] - span)); b = a + span;
+      if (span >= (full[1] - full[0]) * 0.999) {
+        if (!free || a === full[0]) { this.xRange = null; this.render(); return; }
+        // At full width, allow blank space but keep one captured division in view.
+        const overlap = span / this.o.divisions.x;
+        a = Math.max(full[0] + overlap - span, Math.min(a, full[1] - overlap));
+      } else a = Math.max(full[0], Math.min(a, full[1] - span));
+      b = a + span;
     }
     this.xRange = [a, b]; this.render();
   }
@@ -413,7 +432,7 @@ class ChartBox {
       this.vs.querySelector('[data-c=' + axis + 'out]').disabled = value <= 1.00001;
       this.vs.querySelector('[data-c=' + axis + 'in]').disabled = value >= ZOOM_MAX - 1e-5;
     }
-    const zoomed = zf > 1.05 || this.yZoom !== 1 || Object.keys(this.yManual).length > 0 || Object.keys(this.yView).length > 0;
+    const zoomed = this.xRange || this.yZoom !== 1 || Object.values(this.yPan).some(Boolean) || Object.keys(this.yManual).length > 0 || Object.keys(this.yView).length > 0;
     zb.hidden = !zoomed;
     const html = zoomed ? `${zf > 1.05 ? `zoomed ${zf < 10 ? zf.toFixed(1) : Math.round(zf)}×` : 'view changed'} <button data-c="zreset">Reset</button>` : '';
     if (zb.dataset.h !== html) { zb.innerHTML = html; zb.dataset.h = html; }
@@ -572,9 +591,57 @@ class ChartBox {
     }
     return best;
   }
-  onHoverMove(e) { if (this._drag) return; const h = this.cur.mode !== 'off' && this.hitCursor(e.offsetX, e.offsetY); this.u.over.style.cursor = h ? (h[0] === 'x' ? 'ew-resize' : 'ns-resize') : ''; }
+  onHoverMove(e) {
+    if (this._drag || this.endPan || spacePanChart === this) return;
+    const h = this.cur.mode !== 'off' && this.hitCursor(e.offsetX, e.offsetY);
+    this.u.over.style.cursor = h ? (h[0] === 'x' ? 'ew-resize' : 'ns-resize') : '';
+  }
+  startPan(e, free) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    this.panClick = true; // The browser can still deliver click after Space is released.
+    const { over, scales } = this.u;
+    const { min, max } = scales.x;
+    const { width, height } = over.getBoundingClientRect();
+    if (!(max > min && width && height)) return;
+    const offsets = Object.keys(this.o.scales).map(k => [k, this.yOffset(k)]);
+    const zoom = this.yZoom;
+    over.style.cursor = 'grabbing';
+    const move = ev => {
+      if (!(ev.buttons & (e.button === 1 ? 4 : 1))) return end();
+      const dx = (ev.clientX - e.clientX) * (max - min) / width;
+      if (free) {
+        const dy = (ev.clientY - e.clientY) / (height * zoom);
+        for (const [k, offset] of offsets) {
+          // Keep the original units per pixel as samples enter or leave the
+          // time window. Undo the current zoom to recover the base range.
+          const s = scales[k];
+          const key = k === 'y' && this.dmmUnit || k;
+          if (this.time && !this.panRanges[key] && !this.yManual[k] && s.max > s.min && (!this.activeScales || this.activeScales.has(k))) {
+            const span = (s.max - s.min) * zoom;
+            const mid = (s.min + s.max) / 2 - offset * span;
+            this.panRanges[key] = [mid - span / 2, mid + span / 2];
+          }
+          this.yPan[k] = offset + dy;
+        }
+      }
+      this.setXRange(min - dx, max - dx, free);
+    };
+    const end = this.endPan = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', end);
+      window.removeEventListener('blur', end);
+      this.endPan = null;
+      over.style.cursor = spacePanChart === this ? 'grab' : '';
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', end);
+    window.addEventListener('blur', end);
+  }
   onDown(e) {
     const u = this.u;
+    this.endPan?.();
+    this.panClick = false;
+    if (spacePanChart === this && e.button === 0) return this.startPan(e, true);
     if (this.cur.mode !== 'off' && !e.shiftKey && !e.altKey && e.button === 0) {
       const h = this.hitCursor(e.offsetX, e.offsetY);
       if (h) {
@@ -593,14 +660,7 @@ class ChartBox {
         return;
       }
     }
-    if (e.shiftKey || e.altKey || e.button === 1) {
-      e.preventDefault(); e.stopPropagation();
-      const s = u.scales.x; const x0 = e.clientX; const r0 = [s.min, s.max];
-      const pxPerVal = u.over.clientWidth / (r0[1] - r0[0]);
-      const mv = (ev) => { const d = (ev.clientX - x0) / pxPerVal; this.setXRange(r0[0] - d, r0[1] - d); };
-      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
-      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
-    }
+    if (e.shiftKey || e.altKey || e.button === 1) this.startPan(e, false);
   }
   onSelect(u) {
     const sel = u.select; if (sel.width < 4) return;
@@ -624,7 +684,7 @@ class ChartBox {
     } else this.zoomX(f, u.posToVal(e.offsetX, 'x'));
   }
   onClick(e) {
-    if (!this.mode || e.shiftKey || e.altKey) return;
+    if (!this.mode || this.panClick || e.shiftKey || e.altKey) return;
     const u = this.u;
     if (this.mode === 'mk') this.addMarker(u.posToVal(e.offsetX, 'x'));
     else if (this.mode === 'lv') {
@@ -728,8 +788,17 @@ BJ.deltaText = function (a, b) {
 };
 
 BJ.keyHandlers.push((k, e) => {
+  if (spacePanChart && k === 'Escape') { releaseSpacePan(); return true; }
+  if (spacePanChart && k === ' ') { e.preventDefault(); return true; }
   const c = Object.values(BJ.charts).find((x) => x.hover) || (BJ.activeChart && BJ.activeChart.el.offsetParent ? BJ.activeChart : null);
   if (!c) return false;
+  if (k === ' ' && c.hover && !c.o.mirror && !c._drag && !c.endPan && !e.defaultPrevented && !e.repeat &&
+      !e.target.closest?.('button, a, summary, [role="button"], [role="checkbox"]')) {
+    e.preventDefault();
+    spacePanChart = c;
+    c.u.over.style.cursor = 'grab';
+    return true;
+  }
   if (k === 'Tab' && c.cur.mode !== 'off') { e.preventDefault(); return c.cycleCursor(); }
   if (c.cur.mode !== 'off' && (k === 'ArrowLeft' || k === 'ArrowRight')) { e.preventDefault(); return c.nudge(k === 'ArrowRight' ? 1 : -1, e.shiftKey, false); }
   if (c.cur.mode !== 'off' && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); return c.nudge(k === 'ArrowUp' ? 1 : -1, e.shiftKey, true); }

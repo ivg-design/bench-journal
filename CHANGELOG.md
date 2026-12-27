@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.5.0 - 2026-12-27
+### Added
+- Hold Space and drag to pan scope, multimeter and supply charts horizontally and vertically, including while reviewing disconnected data.
+
 ## 0.4.8 - 2026-12-27
 ### Changed
 - Keep the last scope frame and time charts available for review after a port release or lost connection. Show reconnect options in the existing status badge without moving the controls.
