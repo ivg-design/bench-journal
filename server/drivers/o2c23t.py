@@ -878,6 +878,7 @@ class O2C23TDirect:
     def _dispatch(self, line, ev, telemetry, received):
         if telemetry is not self.t:
             return
+        claimed = False
         for w in list(self._waiters):
             fut, match, registered = w
             # The reader can already have received a reply that's still
@@ -892,8 +893,13 @@ class O2C23TDirect:
             except Exception:  # noqa: BLE001
                 hit = False
             if hit:
+                claimed = True
                 self._waiters.discard(w)
                 fut.set_result(line)
+        # The front-panel shortcut and SHOT share a success indication. A
+        # pending request owns its own import, never attach that image twice.
+        if not claimed and line == "$SHOT,OK":
+            self._emit({"type": "screen_saved", "port": self._port, "at": received})
         if ev:
             self._emit(ev)
 

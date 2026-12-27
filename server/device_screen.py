@@ -1,16 +1,20 @@
-"""Read a single OpenScope screenshot from macOS or an unmounted bench PC disk.
+"""Read OpenScope screenshots from macOS or an unmounted bench PC disk.
 
-Both functions block. Run off the event loop, with snapshot before SHOT and
-read_new only after a fresh success. Neither function issues a device command.
+Storage operations block. Run them off the event loop, with a baseline before
+each save and read_new only after a fresh success. Never issue device commands.
 """
+import io
 import os
 import plistlib
 import re
 import stat
 import struct
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from xml.parsers.expat import ExpatError
+
+from PIL import Image, PngImagePlugin
 
 
 _VOLUMES = "/Volumes"
@@ -42,6 +46,30 @@ class _Snapshot:
 class _BenchSnapshot:
     identity: str
     names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Screenshot:
+    name: str
+    bmp: bytes
+    after: _Snapshot | _BenchSnapshot
+
+
+def save_png(session, shot, timestamp, time_source):
+    """Keep the LCD pixels unmodified. Host times are never device EXIF dates."""
+    local = datetime.fromisoformat(timestamp)
+    filename = f"lcd_{local:%Y-%m-%d_%H-%M-%S}_{local.microsecond // 1000:03d}{local:%z}_{shot.name[:-4]}.png"
+    path = session.path("scope", filename)
+    meta = PngImagePlugin.PngInfo()
+    for key, value in (("Creation Time", timestamp), ("Timestamp source", time_source),
+                       ("Source", shot.name), ("Software", "Bench Journal")):
+        meta.add_text(key, value)
+    buf = io.BytesIO()
+    with Image.open(io.BytesIO(shot.bmp), formats=["BMP"]) as image:
+        image.save(buf, format="PNG", pnginfo=meta)
+    with open(path, "xb") as stream:
+        stream.write(buf.getbuffer())
+    return path
 
 
 def _bench_read(identity, name=None):
@@ -136,7 +164,13 @@ def snapshot(port: str) -> _Snapshot | None:
         return None
 
 
-def read_new(token: _Snapshot | _BenchSnapshot | None) -> bytes | None:
+def baseline(info):
+    if info.get("mode") == "bench":
+        return bench_snapshot(info.get("usb_instance"))
+    return snapshot(info["port"])
+
+
+def read_new(token: _Snapshot | _BenchSnapshot | None) -> Screenshot | None:
     """Try once. A stale host directory cache is never evidence of a new file."""
     if isinstance(token, _BenchSnapshot):
         current = bench_snapshot(token.identity)
@@ -149,7 +183,7 @@ def read_new(token: _Snapshot | _BenchSnapshot | None) -> bytes | None:
             name, = new
             data = _bench_read(token.identity, name)
             if len(data) == _SIZE and data.startswith(_HEADER):
-                return data
+                return Screenshot(name, data, current)
         except _ERRORS:
             pass
         return None
@@ -164,14 +198,15 @@ def read_new(token: _Snapshot | _BenchSnapshot | None) -> bytes | None:
             new = files.keys() - token.names
             if len(new) != 1 or not token.names.issubset(files):
                 return None
-            fd = os.open(files[new.pop()], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+            name, = new
+            fd = os.open(files[name], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
             with os.fdopen(fd, "rb") as stream:
                 meta = os.fstat(fd)
                 if not stat.S_ISREG(meta.st_mode) or meta.st_size != _SIZE:
                     return None
                 data = stream.read(_SIZE + 1)
                 if len(data) == _SIZE and data.startswith(_HEADER):
-                    return data
+                    return Screenshot(name, data, replace(token, names=frozenset(files)))
         finally:
             os.close(root)
     except _ERRORS:

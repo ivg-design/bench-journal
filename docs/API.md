@@ -78,9 +78,15 @@ Writes need the control gate, which is **off at every server start**.
 | POST `/api/o2/dmm` | `{what: func\|hold\|rel, value}` | DMM function (`DCV ACV RES DIODE CAP CONT TEMP TEMPF DCA ACA DCMA ACMA AUTO`), hold, relative |
 | POST `/api/o2/scope` | `{what, ch?, value?, mode?, src?, edge?, level?}` | `run stop single auto tb vdiv coup ch trig`. For `tb` and `vdiv`, `value` is `+` or `-` (one step) or a value with its unit (`1ms`, `500mV`): the device is stepped until it reports that setting, and the reply has `sent`, `steps` and `value`. Nothing is set by index |
 | POST `/api/o2/gen` | `{action: wave\|freq\|amp\|duty\|sweep\|fm\|run\|stop\|state, value?, values?}` | generator |
-| POST `/api/o2/screen` | `{}` | Direct or Bench PC connection and control required. Sends one `SHOT`, leaves the serial port open and returns `saved_on_device`, plus a session `png` path if imported. On Bench PC, `no_storage` means no request was sent. A null path means the LCD was saved only on the device. Check the drive after a timeout before attempting another shot. |
+| POST `/api/o2/screen` | `{}` | Direct or Bench PC connection and control required. Sends one `SHOT`, leaves the serial port open and returns `saved_on_device`, `timestamp`, `time_source`, plus `device_file` and a session `png` path if imported. On Bench PC, `no_storage` means no request was sent. A null path means there is no Journal copy. Check the drive after a timeout before attempting another shot. |
 | POST `/api/o2/capture` | `{label?}` | waveform CSV + PNG into the session |
 | GET `/api/o2/measure` | | per-channel measurements: `vpp vrms vavg vmax vmin freq period duty_pos duty_neg rise fall`, each tagged `fw` (device) or `calc` (computed from the frame), `null` when not measurable |
+
+An `o2_screen` event includes the host's ISO 8601 `data.timestamp` with offset and
+`data.time_source` of `requested` for Save LCD or `observed` for an unsolicited save
+confirmation during an active session. Event `t` and `ts` retain journal write time.
+The PNG text fields `Creation Time`, `Timestamp source` and `Source` carry the host
+timestamp, its origin and the firmware filename. The device does not provide a shutter time.
 
 For a direct generator sweep, send `values: [mode, ms, startHz, stopHz]`. FM takes `values: [mode, wave, Hz]`.
 The `state` query works with control off.

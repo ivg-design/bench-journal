@@ -28,6 +28,17 @@ mounted drive, the app previews it and saves a PNG in the Journal. Otherwise, a 
 remains on the instrument. Check the drive before repeating a timed-out request.
 Use **Capture** on the scope for waveform data and a plotted PNG.
 
+During an active session you can also save from the 2C23T front panel with control off.
+Keep the direct or Bench PC link connected. When the scope announces a successful save,
+Bench Journal checks for one new image and adds it to the Journal. Let one import finish
+before taking another. If it cannot identify the new file, it logs the save without a picture.
+
+LCD filenames and PNG metadata include the local date, time, UTC offset and original BMP
+name. **Requested** means the Mac time just before Bench Journal asked for the save.
+**Save observed** means the Mac time when the scope confirmed a front-panel save.
+The Journal shows that time even if import takes several seconds. The scope does not supply
+a capture clock. Screenshots taken while disconnected have no recoverable time from the file alone.
+
 ## Layout
 Four views, from the header or the keys:
 

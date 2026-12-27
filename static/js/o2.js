@@ -758,6 +758,9 @@
       if (url) {
         const dialog = $('screenPreview');
         dialog.querySelector('img').src = url;
+        dialog.querySelector('form span').textContent = r.timestamp
+          ? `${r.device_file} · Requested ${r.timestamp.slice(0, 10)} at ${BJ.localTime(r.timestamp, 3)}`
+          : 'Saved in the Journal';
         dialog.showModal();
       } else BJ.toast(r.message || r.error, !r.ok);
     } finally {

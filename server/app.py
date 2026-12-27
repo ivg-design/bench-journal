@@ -34,7 +34,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 log = logging.getLogger("bench")
 
@@ -72,6 +72,10 @@ class Bench:
         self.on_tokens = {}
         self.control_epoch = {"o2": 0, "dps": 0}
         self.scope_task = None
+        self.lcd_token = None
+        self.lcd_baseline_task = None
+        self.lcd_import_task = None
+        self.lcd_generation = 0
         self.capturing = 0
         self.recs = {}  # rec id -> dict
         self.dps_lock = asyncio.Lock()
@@ -94,7 +98,65 @@ class Bench:
             self.on_tokens.clear()
         else:
             self.o2_control = False
+            self.reset_lcd()
             self.clear_scope()
+
+    def reset_lcd(self):
+        self.lcd_generation += 1
+        self.lcd_token = None
+        if self.lcd_baseline_task:
+            self.lcd_baseline_task.cancel()
+            self.lcd_baseline_task = None
+
+    def watch_lcd(self, delay=0):
+        """One listing per session/connection. Save notifications drive later reads."""
+        self.reset_lcd()
+        driver = self.o2.backend
+        if not self.session or driver is None:
+            return
+        info = driver.info()
+        if not info.get("connected") or not info.get("port") or info.get("emulator"):
+            return
+
+        async def arm():
+            if delay:
+                await asyncio.sleep(delay)
+            token = await asyncio.to_thread(device_screen.baseline, info)
+            if driver is self.o2.backend and driver.info() == info:
+                self.lcd_token = token
+
+        self.lcd_baseline_task = asyncio.create_task(arm())
+
+    def device_lcd(self, ev):
+        """A save was observed without our own pending SHOT. Never start a session here."""
+        if not self.session or ev["at"] < self.session.started:
+            return
+        driver = self.o2.backend
+        info = driver.info()
+        if not info.get("connected") or ev.get("port") != info.get("port") or self.link["o2"].get("released"):
+            return
+        timestamp = iso(ev["at"])
+        token = self.lcd_token
+        if self.capturing or token is None:
+            # No trustworthy before/after pair, or two saves in the same
+            # media refresh. Preserve the observation, never guess a filename.
+            self.watch_lcd(delay=6.25 if info.get("mode") == "bench" else 2.25)
+            self.event("o2_screen", "device", text="LCD save observed. Cannot identify a unique image.",
+                       data={"timestamp": timestamp, "time_source": "observed", "png": None, "saved_on_device": True})
+            return
+        self.reset_lcd()
+        generation = self.lcd_generation
+        self.capturing += 1
+
+        async def receive():
+            try:
+                await import_lcd(self, driver, info, token, "device", timestamp, generation)
+            except Exception:
+                log.exception("Importing the observed 2C23T screenshot")
+            finally:
+                self.capturing -= 1
+
+        self.lcd_import_task = asyncio.create_task(receive())
 
     def refresh_frame(self):
         cams = self.camera_clients()
@@ -104,6 +166,12 @@ class Bench:
             extras.broadcast_overlays(self)
 
     def driver_event(self, kind, ev):
+        if kind == "o2" and ev.get("type") == "connected":
+            self.watch_lcd()
+            return
+        if kind == "o2" and ev.get("type") == "screen_saved":
+            self.device_lcd(ev)
+            return
         if kind == "o2" and ev.get("type") == "disconnected":
             current = self.state["o2"]
             port = (current.get("status") or {}).get("port")
@@ -180,6 +248,7 @@ class Bench:
 
     def start_session(self, name, source, definition=None):
         self.session = Session.create(name, meta=self.instrument_meta(), root=self.sync.session_base())
+        self.watch_lcd()
         self.last_session_id = self.session.id
         self.checklist = ckl.ChecklistState(self.session.folder, definition or self.default_checklist)
         self.markers, self.annotations, self.levels = [], [], []
@@ -198,6 +267,7 @@ class Bench:
         self.event("session_stop", source, data={"counts": dict(s.counts)})
         s.close()
         self.session = None
+        self.reset_lcd()
         self.checklist = None
         self.broadcast_state()
         return s
@@ -558,6 +628,7 @@ async def api_session_resume(request):
     except (ValueError, TypeError, KeyError, OSError, csv.Error, OverflowError) as exc:
         return jerr(409, "cannot_resume", str(exc))
     bench.session, bench.last_session_id, bench.checklist = s, s.id, checklist
+    bench.watch_lcd()
     bench.markers, bench.annotations, bench.levels = (marks.get(k, []) for k in ("markers", "annotations", "levels"))
     bench.hist_dmm = history
     bench.event("session_resume", src_of(request, b), text="Resumed " + s.name, data={"app_version": VERSION})
@@ -1154,56 +1225,64 @@ async def api_o2_screen(request):
             info = driver.info()
             if not info.get("connected") or not info.get("port"):
                 return jerr(409, "not_connected", "Connect the 2C23T first.")
-            remote = info.get("mode") == "bench"
-            if remote:
-                token = await asyncio.to_thread(device_screen.bench_snapshot, info.get("usb_instance"))
-                if token is None:
-                    return jerr(409, "no_storage", "Bench PC cannot verify the scope drive. No screenshot requested.")
-            else:
-                token = await asyncio.to_thread(device_screen.snapshot, info["port"])
-            if not bench.o2_control or bench.control_epoch["o2"] != epoch or driver is not bench.o2.backend:
-                return jerr(409, "superseded", "Control or connection changed before capture.")
+            generation = bench.lcd_generation
+            token = await asyncio.to_thread(device_screen.baseline, info)
+            if info.get("mode") == "bench" and token is None:
+                return jerr(409, "no_storage", "Bench PC cannot verify the scope drive. No screenshot requested.")
+            if (not bench.o2_control or bench.control_epoch["o2"] != epoch or driver is not bench.o2.backend
+                    or driver.info() != info or generation != bench.lcd_generation):
+                return jerr(409, "superseded", "Control, connection or screenshot storage changed before capture.")
+            timestamp = iso()
             result = await driver.save_device_screen()
         if not result.get("confirmed"):
             bench.event("o2_refused", src, data={"request": "LCD screenshot", "error": result.get("error"),
                                                 "message": result.get("message")})
             return web.json_response(result, status=409)
 
-        # A confirmed save is distinct from seeing the new file.
-        # Only reread the directory. Never retry SHOT, release, eject or remount.
-        png = None
-        message = "Saved on the 2C23T. The new image is not visible to Bench Journal."
-        if token is not None:
-            # SHOT signals two medium-absent events and one medium-change.
-            # Give Linux's 2 s media polling time to consume them without
-            # probing a transient disk. The serial queue stays available.
-            pauses = (6.25, 1.0) if remote else (0.35, 0.7, 1.2)
-            for pause in pauses:
-                await asyncio.sleep(pause)
-                if driver is not bench.o2.backend or driver.info() != info:
-                    break
-                data = await asyncio.to_thread(device_screen.read_new, token)
-                if driver is not bench.o2.backend or driver.info() != info:
-                    break
-                if not data:
-                    continue
-                import io
-                from PIL import Image
-                s = bench.ensure_session(src, "2C23T LCD screenshot")
-                path = s.path("scope", datetime.now().strftime("lcd_%H%M%S_%f.png"))
-                try:
-                    with Image.open(io.BytesIO(data), formats=["BMP"]) as image:
-                        image.save(path, format="PNG")
-                except (OSError, ValueError):
-                    message = "Saved on the 2C23T. Could not save the session copy."
-                else:
-                    png = path
-                    message = "2C23T screen saved to the Journal."
-                break
-        ev = bench.event("o2_screen", src, text=message, data={"png": png, "saved_on_device": True})
-        return web.json_response({"ok": True, "saved_on_device": True, "png": png, "message": message, "event": ev})
+        saved = await import_lcd(bench, driver, info, token, src, timestamp, generation)
+        return web.json_response(saved)
     finally:
         bench.capturing -= 1
+
+
+async def import_lcd(bench, driver, info, token, src, timestamp, generation):
+    """An acknowledgement confirms storage only. Import a single proven new file."""
+    source = "observed" if src == "device" else "requested"
+    data = {"timestamp": timestamp, "time_source": source, "png": None, "saved_on_device": True}
+    message = "Saved on the 2C23T. The new image is not visible to Bench Journal."
+
+    def current():
+        return generation == bench.lcd_generation and driver is bench.o2.backend and driver.info() == info
+
+    if token is not None:
+        # Allow two medium-absent notifications and one medium-change to settle.
+        # Never remount, resend SHOT or block the serial queue during import.
+        for pause in ((6.25, 1.0) if info.get("mode") == "bench" else (0.35, 0.7, 1.2)):
+            await asyncio.sleep(pause)
+            if not current():
+                break
+            shot = await asyncio.to_thread(device_screen.read_new, token)
+            if not current():
+                break
+            if shot is None:
+                continue
+            session = bench.ensure_session(src, "2C23T LCD screenshot")
+            bench.reset_lcd()
+            bench.lcd_token = shot.after
+            data["device_file"] = shot.name
+            try:
+                data["png"] = device_screen.save_png(session, shot, timestamp, source)
+            except (OSError, ValueError):
+                message = "Saved on the 2C23T. Could not save the session copy."
+            else:
+                message = f"{shot.name} · {source} {timestamp}"
+            break
+        else:
+            # Skip ambiguous files permanently. Resume with a fresh baseline.
+            if current():
+                bench.watch_lcd()
+    ev = bench.event("o2_screen", src, text=message, data=data)
+    return {"ok": True, **data, "message": message, "event": ev}
 
 
 async def api_o2_capture(request):
@@ -1468,6 +1547,7 @@ async def on_shutdown(app):
     tasks = list(app[TASKS])
     if bench.scope_task:
         tasks.append(bench.scope_task)
+    tasks.extend(t for t in (bench.lcd_baseline_task, bench.lcd_import_task) if t)
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

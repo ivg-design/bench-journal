@@ -19,7 +19,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, PngImagePlugin  # noqa: E402
 
 from config import REPORT_DIR  # noqa: E402
 from session import safe_join  # noqa: E402
@@ -125,7 +125,11 @@ def _downsize(src, dst):
         if dst.lower().endswith(".jpg"):
             im.convert("RGB").save(dst, "JPEG", quality=85, optimize=True)
         else:
-            im.save(dst, optimize=True)
+            meta = PngImagePlugin.PngInfo()
+            for key in ("Creation Time", "Timestamp source", "Source", "Software"):
+                if isinstance(im.info.get(key), str):
+                    meta.add_text(key, im.info[key])
+            im.save(dst, optimize=True, pnginfo=meta)
 
 
 def _checklist_rows(folder):

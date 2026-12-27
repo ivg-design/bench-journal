@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.8.0 - 2026-12-27
+### Changed
+- Timestamp 2C23T screenshots at request or device save confirmation. Import front-panel saves into an active Journal without polling the drive.
+
 ## 0.7.0 - 2026-12-27
 ### Changed
 - Connect a 2C23T through a configured Linux bench PC over SSH. Save LCD imports screenshots from the unmounted scope drive while the serial link stays open. An unexpected disconnect immediately disables remote control.

@@ -14,6 +14,7 @@ const TYPE = {
 function evText(e) {
   const d = e.data || {};
   switch (e.type) {
+    case 'o2_screen': return d.device_file && d.png ? `${d.device_file} · ${d.time_source === 'observed' ? 'save observed' : 'requested'}` : e.text;
     case 'dps_set': return `set ${['v', 'i'].filter((k) => d[k] != null).map((k) => `${k.toUpperCase()}=${d[k]}`).join(' ')} → read-back ${d.vset} V / ${d.iset} A`;
     case 'dps_on': return `output ON at ${d.vset} V / ${d.iset} A${d.emulator ? ' (emulator)' : ''}`;
     case 'dps_off': return 'output OFF';
@@ -73,8 +74,9 @@ function addEvent(e, live, restored = false) {
   const cls = { note: 'note', marker: 'marker', dps_refused: 'bad', o2_refused: 'bad', dps_on: 'on', checklist: 'ck', snapshot: 'media', o2_capture: 'media', o2_screen: 'media', rec_stop: 'media', rec_start: 'media', chart_marker: 'mk', overlay: 'media', calibration: 'media', chart_export: 'media' }[e.type] || '';
   const agent = e.source && e.source.startsWith('api:');
   if (e.type === 'checklist' && /→ fail/.test(e.text || '')) li.className = 'bad'; else li.className = cls + (agent && (e.type === 'overlay' || e.type === 'chart_marker') ? ' agent' : '');
-  const at = BJ.localTime(e.ts ?? e.t);
-  const detail = [e.t, e.t_rel != null ? '+' + BJ.hms(e.t_rel) + ' elapsed' : ''].filter(Boolean).join(' · ');
+  const lcd = e.type === 'o2_screen' && e.data?.timestamp;
+  const at = BJ.localTime(lcd || (e.ts ?? e.t));
+  const detail = [lcd, lcd ? 'Logged ' + e.t : e.t, e.t_rel != null ? '+' + BJ.hms(e.t_rel) + ' elapsed' : ''].filter(Boolean).join(' · ');
   li.innerHTML = `<time class="tt" title="${BJ.esc(detail)}">${at}</time><span class="ty">${BJ.esc(TYPE[e.type] || e.type)}</span><span class="tx">${BJ.esc(evText(e))}</span>` + (e.source && e.source !== 'ui' ? `<span class="by">${BJ.esc(e.source)}</span>` : '');
   const img = ['snapshot', 'composite'].includes(e.type) ? e.data?.file : ['o2_capture', 'o2_screen', 'chart_export'].includes(e.type) ? e.data?.png : null;
   if (img && BJ.fileUrl(img)) { const im = document.createElement('img'); im.alt = `${TYPE[e.type] || e.type} at ${at}`; im.src = BJ.fileUrl(img); im.loading = 'lazy'; li.appendChild(im); }

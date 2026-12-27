@@ -47,7 +47,8 @@ def test_fresh_image_only(scope):
     assert token and screen.read_new(token) is None
     (path / "._IMG_01.BMP").write_bytes(b"ignored")
     (path / "img_01.bmp").write_bytes(BMP)
-    assert screen.read_new(token) == BMP
+    shot = screen.read_new(token)
+    assert shot.name == "IMG_01.BMP" and shot.bmp == BMP and screen.read_new(shot.after) is None
     (path / "IMG_02.BMP").write_bytes(BMP)
     assert screen.read_new(token) is None
 
@@ -159,7 +160,7 @@ async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
     s = session.Session.create("LCD", root=tmp_path / "sessions")
     bench = SimpleNamespace(o2=SimpleNamespace(backend=driver), o2_lock=asyncio.Lock(), control_epoch={"o2": 0},
                             o2_control=scenario != "off", capturing=int(scenario == "busy"), event=Mock(return_value=None),
-                            ensure_session=Mock(return_value=s))
+                            ensure_session=Mock(return_value=s), lcd_generation=0, reset_lcd=Mock(), watch_lcd=Mock())
     req = SimpleNamespace(app={BENCH: bench}, can_read_body=False, headers={})
     if scenario == "link_change":
         def release(port):
@@ -177,8 +178,19 @@ async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
             assert result.status == 200 and res["saved_on_device"]
             assert bench.event.call_args.args[0] == "o2_screen"
             if scenario in {"saved", "remote"}:
+                from datetime import datetime
+                from pathlib import Path
+                stamp = datetime.fromisoformat(res["timestamp"])
+                assert stamp.tzinfo and res["time_source"] == "requested"
+                assert res["device_file"] == "IMG_02.BMP"
+                assert Path(res["png"]).name == f"lcd_{stamp:%Y-%m-%d_%H-%M-%S}_{stamp.microsecond // 1000:03d}{stamp:%z}_IMG_02.png"
+                assert bench.event.call_args.kwargs["data"]["timestamp"] == res["timestamp"]
                 with Image.open(res["png"]) as frame:
                     assert frame.format == "PNG" and frame.size == (320, 240)
+                    assert frame.info["Creation Time"] == res["timestamp"]
+                    assert frame.info["Timestamp source"] == "requested"
+                    assert frame.info["Source"] == "IMG_02.BMP"
+                    assert not any(frame.convert("RGB").tobytes())
             else:
                 assert res["png"] is None
                 bench.ensure_session.assert_not_called()
@@ -205,3 +217,83 @@ def test_remote_ties_listing_to_uart(monkeypatch):
     monkeypatch.setattr(screen.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=reply))
     assert screen.bench_snapshot("1-2:3") is None
     assert screen.bench_snapshot("1-2:4").names == {"IMG_01.BMP"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["manual", "release", "multiple", "no_session"])
+async def test_front_panel_saves_without_control(scope, tmp_path, monkeypatch, scenario):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    import time
+    from pathlib import Path
+    from PIL import Image
+    import app
+    from drivers.o2c23t import O2C23TDirect
+    import session
+
+    path, _, _ = scope
+    (path / "IMG_11.BMP").write_bytes(BMP)
+    b = app.Bench()
+    b.broadcast = Mock()
+    d = b.o2.backend = O2C23TDirect(lambda ev: b.driver_event("o2", ev))
+    d._bind_loop()
+    d._port = PORT
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    d._send = AsyncMock(side_effect=AssertionError("no serial command for a manual save"))
+    if scenario == "no_session":
+        d._on_line("$SHOT,OK")
+        await asyncio.sleep(0)
+        assert b.session is None and not b.lcd_import_task
+        return
+
+    s = b.session = session.Session.create("manual", root=tmp_path / "sessions")
+    try:
+        b.watch_lcd()
+        await b.lcd_baseline_task
+        assert b.lcd_token.names == {"IMG_11.BMP"}
+        (path / "IMG_12.BMP").write_bytes(BMP)
+        if scenario == "multiple":
+            (path / "IMG_13.BMP").write_bytes(BMP)
+        observed = time.time()
+        d._on_line("$SHOT,OK")
+        await asyncio.sleep(0)
+        assert b.capturing == 1
+        if scenario == "release":
+            b.invalidate_control("o2")
+        await b.lcd_import_task
+        assert not b.o2_control and not b.capturing
+        d._send.assert_not_called()
+        events = [call.args[0]["event"] for call in b.broadcast.call_args_list if call.args[0]["type"] == "event"]
+        assert len(events) == 1 and events[0]["type"] == "o2_screen" and events[0]["source"] == "device"
+        data = events[0]["data"]
+        assert data["time_source"] == "observed"
+        assert session.iso(observed) <= data["timestamp"] < events[0]["t"]
+        if scenario == "manual":
+            assert data["device_file"] == "IMG_12.BMP"
+            assert b.lcd_token.names == {"IMG_11.BMP", "IMG_12.BMP"}
+            exported = tmp_path / "copy.png"
+            app.report._downsize(data["png"], str(exported))
+            for file in (data["png"], exported):
+                with Image.open(file) as frame:
+                    assert frame.info["Creation Time"] == data["timestamp"]
+                    assert frame.info["Timestamp source"] == "observed"
+                    assert frame.info["Source"] == "IMG_12.BMP"
+        else:
+            assert data["png"] is None and not list(Path(s.path("scope")).glob("*.png"))
+    finally:
+        if b.lcd_baseline_task:
+            await b.lcd_baseline_task
+        s.close()
+
+
+@pytest.mark.asyncio
+async def test_requested_shot_does_not_also_emit_a_manual_save():
+    from drivers.o2c23t import O2C23TDirect
+    from unittest.mock import AsyncMock
+    events = []
+    driver = O2C23TDirect(events.append)
+    driver._connected = lambda: True
+    driver._send = AsyncMock(side_effect=lambda cmd: driver._on_line("$SHOT,OK"))
+    result = await driver.save_device_screen()
+    assert result["confirmed"] and events == []
+    driver._send.assert_awaited_once_with("SHOT")
