@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.5.1 - 2026-12-27
+### Changed
+- Move microscope Snapshot and Record into the header, with a red dot above REC inside brackets and a gap before the window buttons. A red stop square and elapsed time indicate active recording.
+
 ## 0.5.0 - 2026-12-27
 ### Added
 - Hold Space and drag to pan scope, multimeter and supply charts horizontally and vertically, including while reviewing disconnected data.

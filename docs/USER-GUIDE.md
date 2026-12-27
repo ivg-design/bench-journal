@@ -137,9 +137,9 @@ server starts. The mode buttons send commands to the instrument. Following the d
     doesn't match it, the app shows pixels and a warning. Two cameras with the same label and resolution
     can look identical to the app. Check a known length after swapping cameras or changing optical zoom.
     Digital zoom leaves calibration unchanged.
-- **Snapshot:** two PNGs at full camera resolution, one clean and one with overlays and the scale bar. Every
+- **Snapshot** (camera icon in the microscope header) saves two PNGs at full camera resolution, one clean and one with overlays and the scale bar. Every
   measurement goes into the timeline.
-- **Record:** MP4 (H.264) in the desktop app and Chrome, WebM elsewhere.
+- **REC** under the red dot in the header starts recording. Click **STOP** to finish. The desktop app and Chrome use MP4 (H.264). Other browsers use WebM.
 
 ## Composite
 Pick a main source (scope, microscope, DPS or DMM) and up to three picture-in-picture tiles. Drag a tile to move it

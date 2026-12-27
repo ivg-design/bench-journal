@@ -68,6 +68,22 @@ async function fitReport() {
 function fitOk(f, needVideo = true) {
   return f.docH <= f.winH && f.docW <= f.winW && f.panels.every((p) => p.over <= 1) && f.plots.every((p) => p[1] >= 80 && p[2] >= 50) && f.uplotMatch && (!needVideo || (f.video && f.video[0] > 150 && f.video[1] > 90));
 }
+function microscopeHeaderFits() {
+  const head = document.querySelector('#pCam .ph'), pop = head.querySelector('.popout');
+  const hidden = pop.hidden, label = $('calChip').textContent;
+  try {
+    pop.hidden = false; // include the desktop-only window action in the browser layout check
+    const x = $('snapBtn').getBoundingClientRect().left;
+    $('calChip').textContent = 'long calibration warning '.repeat(10);
+    const [title, snap, rec, out, focus] = ['h2', '#snapBtn', '#recBtn', '.popout', '.focus'].map(s => head.querySelector(s).getBoundingClientRect());
+    return [snap, rec, out, focus].every(r => Math.abs(r.top + r.height / 2 - title.top - title.height / 2) < 1)
+      && snap.left === x && snap.right <= rec.left && out.left - rec.right >= 12 && out.right <= focus.left
+      && head.scrollWidth <= head.clientWidth + 1;
+  } finally {
+    pop.hidden = hidden;
+    $('calChip').textContent = label;
+  }
+}
 
 try {
   await page.goto(BASE + '/?autocam=1', { waitUntil: 'networkidle0' });
@@ -100,6 +116,7 @@ try {
   for (const [w, h, dsf] of [[1100, 700, 1], [1440, 900, 2], [1728, 1117, 2], [2560, 1440, 1]]) {
     await page.setViewport({ width: w, height: h, deviceScaleFactor: dsf });
     await ev(() => BJ.setView('all')); await sleep(900);
+    check(`Microscope capture and window controls share the header at ${w}×${h}`, await ev(microscopeHeaderFits));
     const f = await fitReport();
     check(`All fits ${w}×${h}`, fitOk(f), `doc ${f.docW}×${f.docH}, panels ${f.panels.map((p) => p.id + ':' + p.h + (p.over > 1 ? '+' + p.over : '')).join(' ')}, plots ${f.plots.map((p) => p[0] + ' ' + p[1] + '×' + p[2]).join(', ')}, video ${f.video}`);
     await shot(`all-${w}x${h}.png`);
@@ -580,7 +597,14 @@ try {
 
   // ============================================================ journal: notes, recording, checklist, export (round-1 checks)
   log('\n== journal (session, notes, recording, checklist, export)');
-  await page.click('#recBtn'); await sleep(4200); await page.click('#recBtn'); await sleep(2500);
+  const recIdle = () => $('recBtn').getAttribute('aria-pressed') === 'false' && $('recBtn').textContent.trim() === 'REC' && $('recPill').hidden;
+  check('microscope ready to record', await ev(recIdle));
+  await page.click('#recBtn'); await sleep(4200);
+  check('active recording shows a stop action and elapsed time', await ev(() =>
+    $('recBtn').getAttribute('aria-pressed') === 'true' && $('recBtn').textContent.trim() === 'STOP'
+    && $('recPill').offsetWidth > 0 && $('recTime').textContent !== '0:00') && await ev(microscopeHeaderFits));
+  await page.click('#recBtn'); await sleep(2500);
+  check('microscope returns to REC after saving', await ev(recIdle));
   await page.keyboard.press('j'); await sleep(300);
   await page.type('#noteText', 'Typed note: board warm near U15'); await page.keyboard.down('Meta'); await page.keyboard.press('Enter'); await page.keyboard.up('Meta');
   check('note in the timeline', await waitFor(() => /Typed note/.test(document.getElementById('timeline').textContent)));

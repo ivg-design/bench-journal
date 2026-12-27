@@ -949,6 +949,15 @@
   // ------------------------------------------------------------------ recording (raw camera stream, chunks uploaded as they come)
   function pickMime() { const c = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']; return c.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || ''; }
   let recStarting = null;
+  function showRecording(active) {
+    const button = $('recBtn');
+    button.setAttribute('aria-pressed', String(active));
+    button.title = active ? 'Stop microscope recording' : 'Record microscope video';
+    button.setAttribute('aria-label', button.title);
+    button.querySelector('span').textContent = active ? 'STOP' : 'REC';
+    $('recPill').hidden = !active;
+    if (active) $('recTime').textContent = '0:00';
+  }
   const recFailure = (e) => ({ ok: false, error: 'recording_failed', message: e.message || String(e) });
   async function openRecording(input) {
     const mime = pickMime();
@@ -967,7 +976,7 @@
       const saved = await BJ.api('/api/rec/stop', { rec: info.rec, seconds: secs }).catch(recFailure);
       const s = info.failure || saved;
       recorder = recInfo = null;
-      $('recBtn').textContent = 'Record'; $('recPill').hidden = true; announce();
+      showRecording(false); announce();
       $('camMsg').textContent = s.ok ? `saved ${s.file.split('/').pop()} (${secs.toFixed(0)} s, ${(s.bytes / 1e6).toFixed(1)} MB)` : `${s.error}: ${s.message}`;
       info.resolve(s);
     };
@@ -980,7 +989,7 @@
       return info.failure;
     }
     announce();
-    $('recBtn').textContent = 'Stop'; $('recPill').hidden = false;
+    showRecording(true);
     info.tick = setInterval(() => { const s = (performance.now() - info.t0) / 1000; $('recTime').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; }, 500);
     return r;
   }

@@ -307,8 +307,29 @@ body.mode-focus .sc-quick { display: none }
 body.o2-ro #pO2 .group button.on { opacity: 1 }
 
 /* ---------- microscope */
+#pCam .ph { container: cam-head / inline-size; flex-wrap: wrap }
+.cam-info { display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0 }
+.cam-info .calchip { min-width: 0 }
+.cam-info .badge, .cam-info .pill { flex: none }
+.cam-actions { display: inline-flex; align-items: center; flex: none; margin-left: auto; gap: 2px }
+.cam-actions + .panel-actions { flex: none; margin-left: 10px }
+.cam-actions .icon:disabled { cursor: not-allowed; opacity: .38; border-color: transparent }
+#recBtn { position: relative; width: 44px; color: var(--tx); font: 800 11px/11px var(--f-ui) }
+#recBtn::before, #recBtn::after { content: ""; position: absolute; inset-block: 2px; width: 5px; border-block: 2px solid }
+#recBtn::before { left: 2px; border-left: 2px solid }
+#recBtn::after { right: 2px; border-right: 2px solid }
+#recBtn span { display: inline-flex; flex-direction: column; align-items: center; gap: 2px }
+#recBtn span::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: #ff4148 }
+#recBtn:disabled { opacity: 1; color: #69717c }
+#recBtn:disabled span::before { opacity: .7 }
+#recBtn[aria-pressed=true] { background: #4b1d1f; border-color: var(--danger); font-size: 10px }
+#recBtn[aria-pressed=true] span::before { border-radius: 1px }
+#recBtn:hover:enabled { color: #fff; border-color: var(--danger) }
+/* Let status move below the controls as a unit in narrow panels. */
+@container cam-head (max-width: 475px) {
+  .cam-info { order: 1; flex-basis: 100% }
+}
 .camtools { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap }
-.cam-actions { display: inline-flex; margin-left: auto; gap: inherit }
 .camtools select { max-width: 220px }
 body.mode-all .camtools select { max-width: 120px }
 .tools { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden }
@@ -491,7 +512,7 @@ dialog h3 { margin: 0 0 6px; font-size: 15px }
 .bar-right, .views { flex: none }
 .calpanel > * { flex-shrink: 0 }
 .tilectl { flex-wrap: wrap }
-#pDps .ph, #pCam .ph { flex-wrap: wrap }
+#pDps .ph { flex-wrap: wrap }
 body.mode-all #pDps { overflow: auto }
 body.mode-all .dps-body { min-height: 0; gap: 6px }
 body.mode-all .dps-body .delta:empty { display: none }

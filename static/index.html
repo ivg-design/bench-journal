@@ -21,6 +21,7 @@
     <symbol id="ic-popout" viewBox="0 0 24 24"><rect x="8" y="2" width="14" height="14" rx="2"/><path d="M5 8H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1"/></symbol>
     <symbol id="ic-focus" viewBox="0 0 24 24"><path d="M13 3h8v8M11 21H3v-8M3 21 21 3"/></symbol>
     <symbol id="ic-close" viewBox="0 0 24 24"><path d="m3 3 18 18M21 3 3 21"/></symbol>
+    <symbol id="ic-microscope-photo" viewBox="0 0 24 24"><path d="M4 6.5h3L9 3h6l2 3.5h3a2 2 0 0 1 2 2V19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4.5"/></symbol>
   </defs>
 </svg>
 <header class="bar">
@@ -242,9 +243,15 @@
   <section class="panel" id="pCam" data-panel="cam">
     <div class="ph">
       <h2>Microscope</h2>
-      <span class="badge" id="camBadge">off</span>
-      <span class="pill rec" id="recPill" hidden>● REC <span id="recTime">0:00</span></span>
-      <button class="calchip" id="calChip">—</button>
+      <span class="cam-info">
+        <span class="badge" id="camBadge">off</span>
+        <span class="pill rec" id="recPill" hidden>REC <span id="recTime" role="timer" aria-label="Recording time">0:00</span></span>
+        <button class="calchip" id="calChip">—</button>
+      </span>
+      <span class="cam-actions">
+        <button class="icon" id="snapBtn" aria-label="Snapshot" aria-keyshortcuts="Space" title="Snapshot (Space)" disabled><svg class="glyph" aria-hidden="true"><use href="#ic-microscope-photo"/></svg></button>
+        <button class="icon" id="recBtn" aria-label="Record microscope video" title="Record microscope video" aria-pressed="false" disabled><span aria-hidden="true">REC</span></button>
+      </span>
       <span class="panel-actions">
         <button class="icon popout" data-popout="cam" aria-label="Open microscope in its own window" title="Open in its own window" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-popout"/></svg></button>
         <button class="icon focus" data-focus="cam" aria-label="Focus microscope" title="Focus (3)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
@@ -265,10 +272,6 @@
             <button data-tool="text" aria-label="Text label (T)" title="Text label (T)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V3h18v5m-9-5v18m-5 0h10"/></svg></button>
             <button data-tool="calibrate" aria-label="Calibrate: grid, ruler, two points or a preset; check (K)" title="Calibrate: grid, ruler, two points or a preset; check (K)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h20v14H2Zm5 0v7m5-7v4m5-4v7"/></svg></button>
             <button data-tool="erase" aria-label="Eraser: click or drag across overlays to remove them (E)" title="Eraser: click or drag across overlays to remove them (E)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="m2 15 13-13 7 7L9 22H22M2 15l7 7m-1-13 7 7"/></svg></button>
-          </span>
-          <span class="cam-actions">
-            <button class="btn sm primary" id="snapBtn" disabled>Snapshot</button>
-            <button class="btn sm" id="recBtn" disabled>Record</button>
           </span>
         </div>
         <div class="video" id="camView">
