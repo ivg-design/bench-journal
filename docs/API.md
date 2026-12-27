@@ -37,7 +37,8 @@ Omit `checklist` to use the configured default. The optional `"instruments"` val
 Unknown selections return 400 `bad_checklist`.
 
 Session IDs for events, file reads and exports resolve within the active project. New session events include
-`session_id` and a one-based `seq`. Older journals can lack these fields. A project export goes into its
+`session_id` and a one-based `seq`. The `session_start` and `session_resume` events also record
+`data.app_version`. Older journals can lack these fields. A project export goes into its
 `reports/` directory. Finish recording before stopping a session. A 409 `capture_active` requires waiting
 for the capture. Use `{"force":true}` only to recover from an orphaned recording after a 409 `recording_active`.
 The server closes the file with the chunks it has received, so the video may be incomplete.

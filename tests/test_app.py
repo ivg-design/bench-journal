@@ -1,5 +1,6 @@
 """End-to-end HTTP/WS contracts using in-memory instruments and temporary session folders."""
 import asyncio
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -401,9 +402,24 @@ async def test_meter_short_touch_and_resume(api, monkeypatch):
     assert (await post(c, "note", text="Continue"))["event"]["seq"] == resumed["counts"]["events"] + 1
     await post(c, "session/stop")
     folder = Path(resumed["folder"])
+    events = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+    assert [e["data"]["app_version"] for e in events if e["type"] in ("session_start", "session_resume")] == [
+        app.VERSION, app.VERSION]
     (folder / "untrusted").symlink_to(folder / "dmm.csv")
     await post(c, "session/resume", 409, id=sid)
     assert not b.session
+
+
+async def test_versioned_ui(api):
+    c, _ = api
+    r = await c.get("/", headers=H)
+    page = await r.text()
+    version = (await (await c.get("/api/state", headers=H)).json())["version"]
+    assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
+    assert "__BJ_VERSION__" not in page
+    assert f'title="Bench Journal {version}"' in page
+    assert f'/static/js/core.js?v={version}"' in page
+    assert f'/static/style.css?v={version}"' in page
 
 
 async def test_project_layout_selection(api, monkeypatch):

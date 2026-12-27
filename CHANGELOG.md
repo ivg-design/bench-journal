@@ -5,7 +5,20 @@ and the project uses [semantic versioning](https://semver.org/) (0.x: the API ma
 The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the earlier private builds.
 
 ## [Unreleased]
+
+## 0.4.0 - 2026-12-27
 ### Added
+- **Shared GitHub projects.** Each project can use its own independent `projects/<slug>` branch in one
+  repository. Separate repositories remain the default. Publish only the projects you link.
+- **Continuity history.** A separate Open/Closed trace keeps brief contacts visible when the meter changes
+  units. Last-received labels distinguish older readings from fresh samples.
+- **Journal editing.** Remove manual notes and markers from the active timeline and undo up to 100 removals.
+  Other windows update as well. Saved reports can be regenerated. Existing commits keep their history.
+- **Session resume.** Continue a stopped journal in the active project with `benchctl session resume ID`.
+- **Startup status.** The main window automatically shows link status, reading age and available instrument
+  settings without sending control commands.
+- Versioned app assets, a version tooltip on the logo and an app version on session start and resume events.
+  A version helper and automated checks keep the app manifests, lockfiles, server and changelog aligned.
 - **Instrument checks** in Journal → Checklist and `benchctl session instruments`. The 14 steps cover
   multimeters, generator output, both scope channels and the DPS-150 without a camera. The choice lasts
   for one session. It never switches an output.
@@ -13,6 +26,7 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 - `BJ_LAUNCH_WRAPPER=/path/to/executable` for `scripts/install.sh`: start the server through your own signed launcher.
 
 ### Changed
+- Direct meter readings now reach the display and journal as each USB sample arrives.
 - Applied the Two Pulses identity to desktop icons, the waiting screen, web and composite views, exported
   reports, browser icons and documentation. The supplied small-size drawings are preserved.
 - The pinned Python environment requires 3.12 or later. The installer checks for active sessions and connected
@@ -23,6 +37,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
   longer causes a new registration.
 
 ### Fixed
+- Missing optional 2C23T state replies no longer stall live readings. Show unknown HOLD/REL state and
+  accept a confirmed combined diode/continuity response while preserving the actual function and unit.
+- Keep unrelated DMM units off the same numeric axis and align the contact trace with chart markers.
+- Correct the npm lockfile's stale desktop version.
 - Recheck DPS output confirmation, port, setpoints and protections at execution. Prioritize OFF and report
   unconfirmed output explicitly. Reject expired writes, invalid inputs and abbreviated CLI confirmation.
 - Tie scope measurements and exports to one frame. Correct perspective measurements, scale bars, overlay

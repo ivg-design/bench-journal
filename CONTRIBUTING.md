@@ -36,4 +36,8 @@ server as described above. Physical observations belong in a separate session.
 - **No personal data** in code, tests, fixtures or screenshots: no usernames, home paths, IPs, hostnames or tokens.
   Screenshots come from the emulators and a fake camera.
 - Python: standard library style, 4 spaces, 120 columns. JS uses classic scripts loaded in order with a shared `BJ` object. There is no build step.
-- Add a CHANGELOG entry under "Unreleased".
+- For each app change, bump the version and update `CHANGELOG.md` in the same commit. Run
+  `python3 scripts/bump_version.py X.Y.Z "What changed for the user"` with the next numeric version.
+  Use a patch for fixes and a minor version for features. Edit the dated entry to group added, changed
+  and fixed behavior. Run `.venv/bin/python -m pytest -q tests/test_version.py`.
+  CI also compares application changes with the previous push or pull request base.

@@ -33,7 +33,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 log = logging.getLogger("bench")
 
@@ -170,7 +170,7 @@ class Bench:
         self.markers, self.annotations, self.levels = [], [], []
         self.broadcast({"type": "chart_marks", "markers": [], "annotations": [], "levels": []})
         self.event("session_start", source, text=name,
-                   data={"folder": self.session.folder, "checklist": self.checklist_def["id"]})
+                   data={"folder": self.session.folder, "checklist": self.checklist_def["id"], "app_version": VERSION})
         self.broadcast_state()
         return self.session
 
@@ -405,7 +405,9 @@ async def local_only(request, handler):
 
 
 async def index(request):
-    return web.FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+        page = f.read().replace("__BJ_VERSION__", VERSION)
+    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
 async def api_state(request):
@@ -532,7 +534,7 @@ async def api_session_resume(request):
     bench.session, bench.last_session_id, bench.checklist = s, s.id, checklist
     bench.markers, bench.annotations, bench.levels = (marks.get(k, []) for k in ("markers", "annotations", "levels"))
     bench.hist_dmm = history
-    bench.event("session_resume", src_of(request, b), text="Resumed " + s.name)
+    bench.event("session_resume", src_of(request, b), text="Resumed " + s.name, data={"app_version": VERSION})
     bench.broadcast({**bench.public_state(), "history": {"dps": list(bench.hist_dps), "dmm": list(history)}})
     bench.broadcast({"type": "chart_marks", **extras.chart_marks(bench)})
     return web.json_response({"ok": True, "session": s.info()})
