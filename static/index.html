@@ -64,7 +64,7 @@
   <section class="panel" id="pDps" data-panel="dps">
     <div class="ph">
       <h2>DPS-150</h2>
-      <span class="badge" id="dpsBadge">—</span>
+      <button type="button" class="badge instrument-link" id="dpsBadge" popovertarget="dpsLink">—</button>
       <span class="pill" id="dpsOut">—</span>
       <span class="pill" id="dpsMode">—</span>
       <span class="pill" id="dpsProt">—</span>
@@ -74,7 +74,7 @@
         <button class="icon focus" data-focus="dps" aria-label="Focus DPS-150" title="Focus (1)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
       </span>
     </div>
-    <div class="linkbar" id="dpsLink"></div>
+    <div popover class="linkbar" id="dpsLink"></div>
     <div class="pbody dps-body">
       <div class="col main">
         <div class="readouts">
@@ -131,7 +131,7 @@
   <section class="panel" id="pO2" data-panel="o2">
     <div class="ph">
       <h2>2C23T</h2>
-      <span class="badge" id="o2Badge">—</span>
+      <button type="button" class="badge instrument-link" id="o2Badge" popovertarget="o2Link">—</button>
       <div class="seg modes" id="modeRow" role="group" aria-label="2C23T mode" title="Follows the device. Enable control to change the hardware mode.">
         <button class="mode" data-mode="dmm" aria-controls="dmmBlk">DMM</button><button class="mode" data-mode="scope" aria-controls="scopeBlk">Oscilloscope</button><button class="mode" data-mode="gen" aria-controls="genBlk">Signal generator</button>
       </div>
@@ -143,7 +143,7 @@
         <button class="icon focus" data-focus="o2" aria-label="Focus 2C23T" title="Focus (2)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
       </span>
     </div>
-    <div class="linkbar" id="o2Link"></div>
+    <div popover class="linkbar" id="o2Link"></div>
     <div class="pbody o2-body">
       <div class="col main">
         <div id="o2Waiting" role="status">Waiting for the 2C23T</div>

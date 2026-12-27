@@ -365,7 +365,8 @@
       dmmChart.render();
     }
     if (d.scope) onScope({ scope: d.scope });
-    $('o2Ctl').checked = !!d.o2_control; gate();
+    if (reviewing && !activeMode && H.dmm.length) followMode('DMM');
+    gate();
   });
 
   const rel = document.querySelector('#pO2 .ph [data-lk=release]');
@@ -376,7 +377,35 @@
     button, name: button.dataset.mode.toUpperCase(), block: $(button.getAttribute('aria-controls')),
     controls: document.querySelector('#pO2 .ctl-' + button.dataset.mode),
   }));
-  let activeMode;
+  let activeMode, lastGoodScope = null, lastFrameTime = '', reviewing = false;
+  const modeHelp = $('modeRow').title;
+  function showReview() {
+    // A no_scope event may precede the disconnect poll. Keep the last good
+    // frame in this window only, separate from authoritative instrument state.
+    if (lastGoodScope) {
+      lastScope = lastGoodScope;
+      $('scInfo').textContent = 'Last frame · ' + lastFrameTime;
+      scopeChart.render();
+      renderMeas();
+    }
+    $('mFlags').textContent = 'History only';
+    $('mFn').textContent = 'Disconnected';
+    $('mVal').textContent = '—';
+    $('mUnit').textContent = '';
+    $('genAlert').hidden = true;
+    $('o2Msg').textContent = '';
+    renderGen(null);
+    dmmChart.render();
+  }
+  BJ.on('session', ({changed}) => {
+    if (changed && !live) {
+      lastScope = lastGoodScope = null;
+      lastFrameTime = '';
+      $('scInfo').textContent = 'No captured frame';
+      scopeChart.setHold(false);
+      renderMeas();
+    }
+  });
   function followMode(mode) {
     const previous = activeMode;
     activeMode = panels.find(p => p.name === mode)?.name || '';
@@ -396,7 +425,7 @@
     }
     // Respect a saved layout on startup and never pull a recording or a
     // separate instrument window away from its source.
-    if (previous && activeMode && !BJ.solo && !BJ.popped('o2') && !BJ.S.recording?.length &&
+    if (!reviewing && previous && activeMode && !BJ.solo && !BJ.popped('o2') && !BJ.S.recording?.length &&
         ['dps', 'cam', 'comp'].includes(BJ.view.mode)) BJ.setView('o2');
     if (activeMode) $('pO2').scrollTop = 0;
     if (previous === 'GEN' || !activeMode) renderGen(null);
@@ -464,13 +493,34 @@
     if (!d) return;
     BJ.S.o2 = d; st = d.status || {}; live = !!d.connected;
     BJ.renderLink('o2', d, $('o2Link'));
-    const lk = d.link || {};
-    rel.hidden = !(live && lk.mode === 'direct');
-    const sim = st.app && st.app.simulated;
-    $('o2Badge').textContent = live ? `${sim ? 'EMULATOR ' : ''}${st.port || ''}${st.firmware ? ' · ' + st.firmware.version : ''} · ${lk.mode === 'bridge' ? 'via app' : 'direct'}` : (lk.mode === 'bridge' ? 'app bridge' : 'not connected');
-    $('o2Badge').className = 'badge ' + (live ? (sim ? 'emu' : 'ok') : '');
+    const lk = d.link || BJ.S.link.o2 || {};
+    rel.hidden = lk.mode === 'bridge';
+    rel.disabled = !live;
     const mode = live ? String(st.mode || '').toUpperCase() : '';
+    dmmChart.setConnected(live);
+    const known = panels.some(p => p.name === mode);
+    if (!live || (reviewing && activeMode && !known)) {
+      if (!live) BJ.S.o2Control = false;
+      const entering = !reviewing;
+      reviewing = true;
+      if (!activeMode) followMode(H.dmm.length ? 'DMM' : '');
+      if (live) $('o2Badge').textContent = 'Waiting for mode · Review';
+      if (entering) showReview();
+      gate();
+      return;
+    }
+    const reconnect = reviewing;
+    reviewing = false;
+    const sim = st.app && st.app.simulated;
+    $('o2Badge').textContent = `${sim ? 'EMULATOR ' : ''}${st.port || ''}${st.firmware ? ' · ' + st.firmware.version : ''} · ${lk.mode === 'bridge' ? 'via app' : 'direct'}`;
+    $('o2Badge').className = 'badge instrument-link ' + (sim ? 'emu' : 'ok');
     followMode(mode);
+    if (reconnect && lastScope) {
+      lastScope = null;
+      $('scInfo').textContent = 'Waiting for a scope frame';
+      scopeChart.render();
+      renderMeas();
+    }
     // DMM
     const m = st.dmm || {};
     const fresh = live && (Number.isFinite(m.value) || m.overload) &&
@@ -520,7 +570,6 @@
     // generator
     if (mode === 'GEN') renderGen(st.gen);
     $('genAlert').hidden = !live || mode === 'GEN' || st.gen?.running !== true;
-    $('capBtn').disabled = !live || mode !== 'SCOPE';
     if (mode !== 'SCOPE') {
       $('scInfo').textContent = 'Waiting for a scope frame';
       if (lastScope) { lastScope = null; scopeChart.render(); renderMeas(); }
@@ -530,8 +579,12 @@
 
   function onScope({ scope: sc }) {
     if (!sc || !live || String(st.mode).toUpperCase() !== 'SCOPE') return;
-    if (!sc.ok) { lastScope = null; scopeChart.render(); renderMeas(); $('scInfo').textContent = `${sc.error}: ${sc.message}`; return; }
-    lastScope = sc;
+    if (!sc.ok) {
+      $('scInfo').textContent = lastScope ? 'Last frame · ' + lastFrameTime : 'Waiting for a scope frame';
+      return;
+    }
+    lastScope = lastGoodScope = sc;
+    lastFrameTime = BJ.localTime(Date.now() / 1000);
     const s = sc.settings || {};
     const labels = [`TB ${fmtTb(parseTbNs(s.timebase))}/div`];
     for (const ch of [1, 2]) if (s['ch' + ch + '_enabled']) labels.push(`CH${ch} ${fmtVd(vdMv(s['ch' + ch + '_vdiv']))}/div`);
@@ -612,7 +665,7 @@
     if (!$('measPop').hidden) $('measPop').innerHTML = ['ch1', 'ch2'].map(n => mblock(n, lastMeas?.[n], false)).join('');
   }
   function renderMeas() {
-    lastMeas = live && st.mode?.toUpperCase() === 'SCOPE' && lastScope?.ok ? lastScope.measure || null : null;
+    lastMeas = (reviewing || (live && st.mode?.toUpperCase() === 'SCOPE')) && lastScope?.ok ? lastScope.measure || null : null;
     channelPanels.forEach(({panel, readings}, i) => {
       const name = 'ch' + (i + 1);
       const b = lastMeas?.[name];
@@ -629,10 +682,15 @@
   });
   $('measPop').addEventListener('click', () => ($('measPop').hidden = true));
   BJ.scopeMeasure = () => lastMeas;
+  BJ.scopeInReview = () => reviewing && !!lastScope;
 
   // ---------------- control gate
   function gate() {
-    const on = BJ.S.o2Control && live;
+    const on = BJ.S.o2Control && live && !reviewing;
+    $('o2Ctl').disabled = !live || reviewing;
+    $('o2Ctl').checked = !!on;
+    $('capBtn').disabled = reviewing || !live || activeMode !== 'SCOPE';
+    $('modeRow').title = reviewing ? 'Review recorded data without changing the instrument' : modeHelp;
     document.body.classList.toggle('o2-ro', !on);
     $('genQuickStop').disabled = !on || $('genAlert').hidden;
     $('genHint').hidden = !!on;
@@ -640,6 +698,12 @@
       if (el.id === 'mStatReset') return;
       el.disabled = !on || !!el.closest('[hidden]');
     });
+    if (reviewing) {
+      for (const {button, name} of panels) {
+        const available = name === 'SCOPE' ? !!lastGoodScope : name === 'DMM' && H.dmm.length > 0;
+        button.disabled = !available || name === activeMode;
+      }
+    }
     if (on && !st.scope_state) {
       document.querySelectorAll('.channel-device [data-coup], .ctl-scope :is([data-sc=single], [data-sc=auto], [data-edge], #trMode, #trSrc, #trLevel)').forEach(el => { el.disabled = true; });
     }
@@ -654,8 +718,23 @@
     $('o2Ctl').checked = BJ.S.o2Control; gate();
   };
   const msg = (r, ok) => BJ.setMsg($('o2Msg'), r, ok);
-  document.querySelectorAll('#modeRow .mode').forEach((b) => (b.onclick = async () => { const r = await BJ.api('/api/o2/mode', { mode: b.dataset.mode }); msg(r, `mode → ${r.mode} (confirmed)`); }));
-  $('capBtn').onclick = async () => { $('capBtn').disabled = true; const r = await BJ.api('/api/o2/capture', {}); $('capBtn').disabled = false; msg(r, r.ok ? `saved ${r.png.split('/').pop()} + .csv` : undefined); };
+  for (const {button, name} of panels) button.onclick = async () => {
+    if (button.disabled) return;
+    if (reviewing) {
+      // On a long scope run, the most recent meter sample may be hours old.
+      const last = H.dmm.at(-1)?.[0];
+      if (name === 'DMM' && last && !dmmChart.xRange && last < dmmChart.defaultX()[0]) {
+        dmmChart.disconnectedAt = last;
+      }
+      followMode(name);
+      if (name === 'SCOPE') scopeChart.render();
+      gate();
+      return;
+    }
+    const r = await BJ.api('/api/o2/mode', { mode: button.dataset.mode });
+    msg(r, `mode → ${r.mode} (confirmed)`);
+  };
+  $('capBtn').onclick = async () => { $('capBtn').disabled = true; const r = await BJ.api('/api/o2/capture', {}); gate(); msg(r, r.ok ? `saved ${r.png.split('/').pop()} + .csv` : undefined); };
   const scope = async (body, ok) => { const r = await BJ.api('/api/o2/scope', body); msg(r, ok || `scope ${body.what} ✓`); return r; };
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.sc'); if (!b || !b.closest('#pO2')) return;

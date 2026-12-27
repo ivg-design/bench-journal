@@ -33,8 +33,10 @@
       if ($('onDlg').open) $('onDlg').close('cancel');
     }
     BJ.renderLink('dps', d, $('dpsLink'));
-    const lk = d.link || {};
-    rel.hidden = !(live && lk.mode === 'direct');
+    const lk = d.link || BJ.S.link.dps || {};
+    chart.setConnected(live);
+    rel.hidden = lk.mode === 'bridge';
+    rel.disabled = !live;
     renderPresets(); renderProt();
     $('onBtn').disabled = !live || preparing;
     ['setBtn', 'inV', 'inI', 'meterBtn', 'inBright', 'inVol'].forEach((k) => ($(k).disabled = !live));
@@ -43,9 +45,9 @@
     if (live) {
       const via = lk.mode === 'bridge' ? 'via app' : 'direct';
       b.textContent = st.emulator ? `EMULATOR · ${via}` : `${st.port || ''} · ${via}`;
-      b.className = 'badge ' + (st.emulator ? 'emu' : 'real');
+      b.className = 'badge instrument-link ' + (st.emulator ? 'emu' : 'real');
       b.title = `port ${st.port} · fw ${st.fw || '?'}${lk.panel_free ? ' · panel-free' : ''}`;
-    } else { b.textContent = lk.mode === 'bridge' ? 'app bridge' : 'not connected'; b.className = 'badge'; }
+    }
     const on = st.output === 'RUN';
     $('dpsOut').textContent = live ? (on ? 'OUTPUT ON' : 'output off') : '—'; $('dpsOut').className = 'pill' + (live && on ? ' run' : '');
     $('dpsMode').textContent = live ? st.mode || '—' : '—';

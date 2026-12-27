@@ -5,10 +5,16 @@ On each main-window launch, the status button beside the server dot shows **Idle
 **1 linked**. Open it for instrument links, reading age and available output and meter status. The check
 uses the server's current data. It sends no device commands and leaves the physical checklist untouched.
 
-Each instrument panel has a link bar. **Connect** finds the instrument by its USB ID (DPS-150 `2E3C:5740`, 2C23T
-`2E3C:5720`) and opens its port. If another program holds the port, the panel says so and waits; close that program
+Click the **Disconnected** or **Released** badge for connection options. **Connect** finds the instrument by its USB ID (DPS-150 `2E3C:5740`, 2C23T
+`2E3C:5720`) and opens its port. If another program holds the port, the panel says so and waits. Close that program
 and press **Retry**. **⏏ Release** frees the port for another program. **Auto-connect** (off by default) connects
 whenever the instrument appears. For the DPS-150, connect its **micro-USB** data port (the USB-C port is power only).
+
+When a link drops, the badge changes in place. The 2C23T keeps its panel open and labels the last
+scope frame. Use **DMM** or **Oscilloscope** to review available data without switching the device.
+Time charts stop advancing while disconnected. Zoom, pan, cursors and the session window still work.
+A reconnect follows the reported device mode again. The last frame stays in memory only. Use **Capture**
+before releasing the port to save the waveform in the session.
 
 ## Layout
 Four views, from the header or the keys:

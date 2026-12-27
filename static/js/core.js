@@ -224,6 +224,19 @@ BJ.renderLink = function (kind, d, el) {
   const lk = (d && d.link) || BJ.S.link[kind] || {};
   const name = kind === 'dps' ? 'DPS-150' : '2C23T';
   const app = kind === 'dps' ? 'DPS-150 Control' : 'Open2C23T';
+  const badge = $(kind + 'Badge');
+  badge.disabled = !!d?.connected;
+  if (badge.disabled) {
+    if (el.matches(':popover-open')) el.hidePopover();
+    badge.title = '';
+  } else {
+    const released = lk.released || d?.error === 'released';
+    const status = released ? 'Released' : 'Disconnected';
+    const text = status + ' · Connect';
+    if (badge.textContent !== text) badge.textContent = text;
+    badge.className = 'badge instrument-link offline';
+    badge.title = name + ' ' + status.toLowerCase() + '. Review only. Click for connection options.';
+  }
   if (d?.error === 'offline') { el.textContent = d.message; el.className = 'linkbar'; return; }
   if (d && d.connected) { el.innerHTML = ''; el.className = 'linkbar'; return; }
   let html;
@@ -243,7 +256,11 @@ BJ.renderLink = function (kind, d, el) {
       + `<button class="btn sm" data-lk="bridge" title="Use the original app's control socket instead">Bridge</button>`;
   }
   el.className = 'linkbar' + (lk.mode === 'bridge' || lk.released ? ' info' : '');
-  el.innerHTML = html;
+  // Polls must not replace a focused reconnect button or checkbox.
+  if (el.dataset.content !== html || !el.children.length) {
+    el.innerHTML = html;
+    el.dataset.content = html;
+  }
 };
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-lk]'); if (!b || b.tagName === 'INPUT') return;

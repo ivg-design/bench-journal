@@ -140,6 +140,10 @@
       const meas = BJ.scopeMeasure ? BJ.scopeMeasure() : null;
       if (isMain) { const mw = w * MEAS_W; drawChart('scope', x, y, w - mw, h); g.fillStyle = COL.panel; g.fillRect(x + w - mw, y, mw, h); measCol(x + w - mw + 8, y, mw - 16, h, meas, false); }
       else { const mh = h * 0.24; drawChart('scope', x, y, w, h - mh); g.fillStyle = COL.panel; g.fillRect(x, y + h - mh, w, mh); measCol(x + 6, y + h - mh, w - 12, mh, meas, true); }
+      if (BJ.scopeInReview?.()) {
+        g.fillStyle = '#302515'; g.fillRect(x + 6, y + 6, 148, 25);
+        g.fillStyle = '#ffcf82'; g.font = sans(13, 650); g.fillText('Offline · last frame', x + 14, y + 24);
+      }
     }
     g.restore();
   }

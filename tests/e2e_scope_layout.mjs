@@ -31,7 +31,7 @@ try {
     BJ.setView('o2');
   });
 
-  for (const [width, height] of [[1440, 1590], [1440, 900], [1100, 700], [900, 900], [390, 844]]) {
+  for (const [width, height] of [[1440, 1590], [1440, 900], [1100, 700], [900, 900], [820, 1180], [390, 844]]) {
     await page.setViewport({ width, height });
     await page.evaluate(async () => {
       const check = (ok, message) => {
@@ -106,7 +106,9 @@ try {
           check(a.width && a.height && a.left >= Math.max(0, bounds.left) - 1 && a.right <= Math.min(innerWidth, bounds.right) + 1,
             `${stage} hidden or overflowing ${name} at ${a.left}…${a.right}`);
           for (const [other, b] of entries.slice(i + 1)) {
-            check(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+            // uPlot uses integer clientHeight, while 46vh can end on a fractional pixel.
+            const tolerance = name === 'plot' && other === 'cursors' ? 0.5 : 0;
+            check(a.right <= b.left || b.right <= a.left || a.bottom <= b.top + tolerance || b.bottom <= a.top,
               `${stage} ${name} overlaps ${other}`);
           }
         }

@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.8 - 2026-12-27
+### Changed
+- Keep the last scope frame and time charts available for review after a port release or lost connection. Show reconnect options in the existing status badge without moving the controls.
+
 ## 0.4.7 - 2026-12-27
 ### Changed
 - Group scope controls and measurements by channel. Give zoom, time and channel position their own tracks and keep buttons in place as live readings change.

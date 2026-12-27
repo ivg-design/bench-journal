@@ -732,3 +732,19 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
   .channel-readings { grid-template-columns: minmax(0,1fr); grid-template-rows: none; grid-auto-flow: row; margin-top: 4px }
   .channel-readings .mr:nth-child(n), .channel-readings footer { grid-column: 1; grid-row: auto }
 }
+
+/* Link loss changes the badge in place. Only a deliberate click opens connection options. */
+.ph .instrument-link { width: min(260px, 100%); min-width: 0; text-align: left; line-height: 17px }
+.ph .instrument-link:disabled { opacity: 1; cursor: default }
+.ph .instrument-link.offline { cursor: pointer; color: #ffcf82; border-color: #795929; background: #302515 }
+.ph .instrument-link.offline::before { content: '○'; margin-right: 6px }
+.ph .instrument-link.offline::after { content: '▾'; float: right }
+.ph [data-lk=release]:disabled { visibility: hidden }
+.linkbar[popover]:not(:popover-open) { display: none }
+.linkbar[popover] { position: fixed; inset: 0; margin: auto; width: min(620px, calc(100vw - 28px)); height: fit-content; max-height: 80vh; padding: 14px; gap: 10px; box-shadow: 0 12px 44px #0008; overflow-wrap: anywhere }
+.linkbar[popover] code { flex-basis: 100% }
+body.mode-all #pDps .instrument-link { width: 150px }
+#pDps #dpsOut, #pDps #dpsMode, #pDps #dpsProt { text-align: center }
+#pDps #dpsOut { min-width: 78px }
+#pDps #dpsMode { min-width: 32px }
+#pDps #dpsProt { min-width: 54px }

@@ -193,16 +193,25 @@ class ChartBox {
     const pad = (mx - mn) * 0.08;
     return [mn - (this.o.scales[k].zero && mn >= 0 ? 0 : pad), mx + pad];
   }
+  // Freeze the time origin on link loss, without holding the chart data.
+  // Session browsing, zoom, manual Hold and cursor edits remain independent.
+  setConnected(connected) {
+    if (connected) this.disconnectedAt = null;
+    else this.disconnectedAt ??= Date.now() / 1000;
+  }
+  timeEnd() {
+    return this.hold && this._heldAt ? this._heldAt : this.disconnectedAt ?? Date.now() / 1000;
+  }
   fullX() {
     const d = this.u.data[0];
     if (!this.time) return d.length ? [d[0], d[d.length - 1]] : null;
-    const nowS = this.hold && this._heldAt ? this._heldAt : Date.now() / 1000;
+    const nowS = this.timeEnd();
     const first = d.length ? d[0] : nowS - 60;
     return [this.windowKey === 'session' && BJ.S.session ? BJ.S.session.started_ts : Math.min(first, nowS - (WINDOWS[this.windowKey] || 60)), nowS];
   }
   defaultX() {
     if (!this.time) return this.fullX();
-    const nowS = this.hold && this._heldAt ? this._heldAt : Date.now() / 1000;
+    const nowS = this.timeEnd();
     const w = WINDOWS[this.windowKey];
     return [w ? nowS - w : (BJ.S.session ? BJ.S.session.started_ts : nowS - 900), nowS];
   }
@@ -220,7 +229,7 @@ class ChartBox {
     if (!this.u) return;
     const src = this.o.mirror && BJ.charts[this.markId];
     if (src) {
-      for (const k of ['xRange', 'yManual', 'yView', 'yZoom', 'yPan', 'windowKey', 'sessionRows', 'cur', 'hold', '_held', '_heldAt']) this[k] = src[k];
+      for (const k of ['xRange', 'yManual', 'yView', 'yZoom', 'yPan', 'windowKey', 'sessionRows', 'cur', 'hold', '_held', '_heldAt', 'disconnectedAt']) this[k] = src[k];
       src.u.series.forEach(({ show }, i) => {
         if (i && this.u.series[i].show !== show) this.u.setSeries(i, { show });
       });
@@ -292,7 +301,7 @@ class ChartBox {
     else if (t.dataset.lim) this.readY();
     else if (t.dataset.ci) this.onCursorInput(t);
   }
-  setHold(h) { this.hold = h; this._heldAt = h ? Date.now() / 1000 : null; if (!h) this._held = null; this.tb.querySelector('[data-c=hold]').classList.toggle('on', h); this.render(); }
+  setHold(h) { this.hold = h; this._heldAt = h ? (this.disconnectedAt ?? Date.now() / 1000) : null; if (!h) this._held = null; this.tb.querySelector('[data-c=hold]').classList.toggle('on', h); this.render(); }
   resetYZoom() { this.yZoom = 1; this.yPan = {}; }
   toggleY(force) {
     const span = this.tb.querySelector('.ylim'); const btn = this.tb.querySelector('[data-c=y]');
