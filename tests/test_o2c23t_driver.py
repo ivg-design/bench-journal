@@ -512,6 +512,27 @@ async def test_scope_csv_png_and_path_guards(dev, tmp_path):
 # ---------------------------------------------------------------- generator
 
 @pytest.mark.asyncio
+async def test_generator_panel_reads_front_panel_changes_without_writes(dev, emu):
+    # Simulate a mode announcement without asking the driver to switch.
+    before = len(rx(emu))
+    dev._on_line("$MODE,GEN")
+    status = await dev.call({"cmd": "status"})
+    assert status["mode"] == "GEN" and status["gen"]["duty_pct"] == 50
+    assert status["gen"]["running"] is False
+    await dev.call({"cmd": "status"})
+    assert rx(emu)[before:] == ["GEN:?", "GEN:DUTY:?"]
+    dev._on_line("$GEN,1,731,1,17")
+    dev._on_line("$DUTY,37")
+    changed = (await dev.call({"cmd": "status"}))["gen"]
+    assert changed["running"] and changed["freq_hz"] == 731 and changed["duty_pct"] == 37
+    dev.t["dutyAt"] -= 4
+    assert (await dev.call({"cmd": "status"}))["gen"]["duty_pct"] is None
+    dev.t["genAt"] -= 4
+    assert (await dev.call({"cmd": "status"}))["gen"] is None
+    assert rx(emu)[before:] == ["GEN:?", "GEN:DUTY:?"]
+
+
+@pytest.mark.asyncio
 async def test_gen_set_run_stop(dev, emu):
     r = await dev.call({"cmd": "gen"})
     assert r["ok"] and r["sent"] is None and r["readback"] and r["gen"]["freq_hz"] == 1000

@@ -718,7 +718,7 @@ class O2C23TDirect:
         self.t = {"ver": None, "upd": None, "mode": None, "modeAt": 0, "lastDataMode": None, "dataAt": 0,
                   "dmm": None, "dmmState": None, "scope": None, "scopeState": None, "stateRetryAt": {},
                   "wave": {1: None, 2: None}, "waveAt": 0, "frame": None, "pending": None,
-                  "gen": None, "genMod": None, "duty": None, "freq": None, "shot": None}
+                  "gen": None, "genAt": 0, "genMod": None, "duty": None, "dutyAt": 0, "freq": None, "shot": None}
 
     def _on_line(self, line):
         """Reader thread: parse, keep the latest state, then hand the line to the loop for waiters/events."""
@@ -737,6 +737,7 @@ class O2C23TDirect:
                     t["stateRetryAt"].clear()
                     if m == "SCOPE":
                         t["frame"] = None
+                        t["scope"] = None
                         t["scopeState"] = None
                         t["wave"] = {1: None, 2: None}
                     elif m == "DMM":
@@ -762,10 +763,12 @@ class O2C23TDirect:
                 t["gen"] = {"running": bool(run), "freq_hz": freq, "wave": wave,
                             "wave_name": GEN_WAVES[wave], "amp_v": amp / 10,
                             "duty_pct": t["duty"], "at": _iso(now)}
+                t["genAt"] = now
             elif line.startswith("$DUTY,"):
                 if not parts[1].isdigit() or not 1 <= int(parts[1]) <= 99:
                     return
                 t["duty"] = int(parts[1])
+                t["dutyAt"] = now
                 if t["gen"]:
                     t["gen"] = {**t["gen"], "duty_pct": t["duty"]}
             elif line.startswith("$FREQ,"):
@@ -916,6 +919,19 @@ class O2C23TDirect:
         with self._tlock:
             return self.t["frame"]
 
+    async def _refresh_generator(self, t):
+        # A front-panel change can announce only $MODE. Unlike DMM and
+        # scope frames, generator settings need explicit read-only queries.
+        for query, prefix in (("GEN:?", "$GEN,"), ("GEN:DUTY:?", "$DUTY,")):
+            if self.t is not t or self._current_mode() != "GEN":
+                return
+            if time.monotonic() < t["stateRetryAt"].get(query, 0):
+                continue
+            reply = await self._query_state(query, prefix, timeout=STATUS_PROBE_TIMEOUT_S)
+            if self._current_mode() == "GEN":
+                delay = 0.8 if reply else (STATUS_RETRY_S if prefix == "$DUTY," else 1.5)
+                t["stateRetryAt"][query] = time.monotonic() + delay
+
     async def _run(self, cmd, req):
         t = self.t
         if cmd == "ping":
@@ -926,7 +942,11 @@ class O2C23TDirect:
             # Some firmware streams data but omits the optional state replies.
             # Leave those settings unknown. The reader still accepts late replies.
             mode = self._current_mode()
-            if not self._queue.locked() and mode in ("DMM", "SCOPE"):
+            if not self._queue.locked() and mode == "GEN":
+                async with self._queue:
+                    await self._refresh_generator(t)
+                self._require_connected()
+            elif not self._queue.locked() and mode in ("DMM", "SCOPE"):
                 async with self._queue:
                     if mode == "SCOPE":
                         key, q, prefix = "scopeState", "SCOPE:STATE?", "$SCOPESTATE,"
@@ -936,13 +956,22 @@ class O2C23TDirect:
                         await self._query_state(q, prefix, timeout=STATUS_PROBE_TIMEOUT_S)
                 self._require_connected()
             with self._tlock:
+                gen = t["gen"]
+                if self._current_mode() == "GEN":
+                    # Never display an old STOP or duty setting as a fresh
+                    # observation when the device stops answering.
+                    cutoff = max(t["modeAt"], time.time() - 3)
+                    if t["genAt"] < cutoff:
+                        gen = None
+                    elif gen and t["dutyAt"] < cutoff:
+                        gen = {**gen, "duty_pct": None}
                 return {
                     "app": self._app_block(), "connected": True, "port": self._port,
                     "firmware": {"version": t["ver"]["version"], "hw": t["ver"]["hw"]} if t["ver"] else None,
                     "update_state": t["upd"], "mode": self._current_mode(), "mode_announced": bool(t["mode"]),
                     "dmm": public_dmm(t["dmm"]) if t["dmm"] else None, "dmm_state": t["dmmState"],
                     "scope": public_scope(t["scope"]) if t["scope"] else None, "scope_state": t["scopeState"],
-                    "gen": t["gen"], "gen_mod": t["genMod"], "logging": None}
+                    "gen": gen, "gen_mod": t["genMod"], "logging": None}
 
         if cmd == "dmm":
             self._require_connected()

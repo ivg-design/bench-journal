@@ -15,7 +15,8 @@
   const vdArg = (mv) => { const [v, u] = unit3(mv, [[1000, 'V'], [1, 'mV']]); return `${v}${u}`; };
   // show the device's present setting in a select (adding it when it is not one of the 1-2-5 choices)
   const setSel = (sel, value, fmt) => {
-    if (value == null || document.activeElement === sel) return;
+    if (document.activeElement === sel) return;
+    if (value == null) { sel.selectedIndex = -1; return; }
     if (![...sel.options].some((o) => +o.value === value)) { const o = document.createElement('option'); o.value = value; o.textContent = fmt(value); const nx = [...sel.options].find((x) => +x.value > value); sel.insertBefore(o, nx || null); }
     sel.value = String(value);
   };
@@ -113,8 +114,11 @@
   function drawContacts(chart, x0, x1) {
     const events = chart.contacts || [];
     const last = events.findLast(e => e.state && e.t <= x1);
-    continuity.hidden = !last || !events.some((e, i) => e.state && e.t <= x1 && (events[i + 1]?.t ?? Infinity) >= x0);
+    // Visibility belongs to the loaded history. Panning or zooming across
+    // the end of a continuity test must not move the plot under the pointer.
+    continuity.hidden = !events.length;
     if (continuity.hidden) return;
+    const inView = events.some((e, i) => e.state && e.t <= x1 && (events[i + 1]?.t ?? Infinity) > x0);
     const badge = continuity.querySelector('strong');
     const note = continuity.querySelector('span');
     const hit = events.findLast(e => e.state === 'Closed' && e.t <= x1);
@@ -122,9 +126,10 @@
     const m = live && st.mode === 'DMM' && st.dmm || {};
     const current = contactState([0, m.value, m.unit, m.function, m.overload, m.status]);
     const recent = Number.isFinite(m.age_ms) && m.age_ms >= 0 && m.age_ms < 3000;
-    badge.textContent = chart.hold ? 'Held' : !current ? '—' : recent ? current : 'Last ' + current.toLowerCase();
-    badge.classList.toggle('closed', !chart.hold && recent && current === 'Closed');
-    note.textContent = hit ? `Last closed · ${BJ.sig(hit.value, 5)} Ω · ${clock(hit.t)}` : `Open · ${clock(last.t)}`;
+    badge.textContent = chart.hold ? 'Held' : !inView || !current ? '—' : recent ? current : 'Last ' + current.toLowerCase();
+    badge.classList.toggle('closed', inView && !chart.hold && recent && current === 'Closed');
+    note.textContent = !inView ? 'No continuity readings in view' :
+      hit ? `Last closed · ${BJ.sig(hit.value, 5)} Ω · ${clock(hit.t)}` : `Open · ${clock(last.t)}`;
     const canvas = continuity.querySelector('canvas');
     const w = canvas.clientWidth, h = canvas.clientHeight, ratio = devicePixelRatio;
     if (!w || !h) return;
@@ -149,7 +154,7 @@
       const e = events[i], next = events[i + 1];
       if (!e.state) continue;
       const a = x(e.t), b = next ? x(next.t) : right;
-      if (a > right || b < left) continue;
+      if (a > right || b <= left) continue;
       const closed = e.state === 'Closed';
       if (closed) {
         ctx.fillStyle = 'rgba(95,207,138,0.2)';
@@ -235,6 +240,94 @@
   rel.className = 'icon'; rel.dataset.lk = 'release'; rel.title = 'Release the port so Open2C23T can use it'; rel.textContent = '⏏'; rel.hidden = true;
   document.querySelector('#pO2 .ph .grow').after(rel);
 
+  // Keep both charts mounted. Switching the instrument must not reset a
+  // session window, cursor, marker or held DMM trace.
+  const panels = [...document.querySelectorAll('#modeRow .mode')].map(button => ({
+    button, name: button.dataset.mode.toUpperCase(), block: $(button.getAttribute('aria-controls')),
+    controls: document.querySelector('#pO2 .ctl-' + button.dataset.mode),
+  }));
+  let activeMode;
+  function followMode(mode) {
+    const previous = activeMode;
+    activeMode = panels.find(p => p.name === mode)?.name || '';
+    if (!activeMode) $('o2Waiting').textContent = live ? 'Waiting for the 2C23T to report its mode' : 'Connect the 2C23T to see its active mode';
+    if (previous === activeMode) return;
+    document.body.dataset.o2mode = activeMode;
+    $('o2Waiting').hidden = !!activeMode;
+    $('measPop').hidden = true;
+    $('o2Msg').textContent = '';
+    for (const { name, button, block, controls } of panels) {
+      const selected = name === activeMode;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', String(selected));
+      block.hidden = controls.hidden = !selected;
+    }
+    // Respect a saved layout on startup and never pull a recording or a
+    // separate instrument window away from its source.
+    if (previous && activeMode && !BJ.solo && !BJ.popped('o2') && !BJ.S.recording?.length &&
+        ['dps', 'cam', 'comp'].includes(BJ.view.mode)) BJ.setView('o2');
+    if (activeMode) $('pO2').scrollTop = 0;
+    if (previous === 'GEN' || !activeMode) renderGen(null);
+    if (activeMode === 'DMM') dmmChart.render();
+  }
+
+  // A normalized, three-period diagram of the selected shape. The device
+  // does not report an offset or measured output levels in generator mode.
+  function previewPath(shape, duty) {
+    if (shape === 'dc') return 'M0 200H1200';
+    if (shape === 'square' && !(duty > 0 && duty < 100)) return '';
+    const points = [];
+    for (let x = 0; x < 1200; x += 400) {
+      switch (shape) {
+        case 'square': points.push([x, 100], [x + duty * 4, 100], [x + duty * 4, 300], [x + 400, 300]); break;
+        case 'triangle': points.push([x, 300], [x + 200, 100], [x + 400, 300]); break;
+        case 'sawtooth': points.push([x, 300], [x + 400, 100]); break;
+        case 'sine':
+          for (let i = 0; i <= 100; i++) points.push([x + i * 4, 200 - 100 * Math.sin(i * Math.PI / 50)]);
+          break;
+        default: return '';
+      }
+    }
+    return 'M' + points.join('L');
+  }
+  const duration = seconds => {
+    const [v, unit] = unit3(seconds, [[1, 's'], [1e-3, 'ms'], [1e-6, 'µs'], [1e-9, 'ns']]);
+    return BJ.sig(v, 5) + ' ' + unit;
+  };
+  let lastPreview;
+  function renderGen(g) {
+    for (const [id, value] of Object.entries({ genWave: g?.wave, genFreq: g?.freq_hz, genAmp: g?.amp_v, genDuty: g?.duty_pct })) {
+      if (!g || document.activeElement !== $(id)) $(id).value = value ?? '';
+    }
+    const shape = g?.wave_name || WAVES[g?.wave];
+    const running = g?.running;
+    $('genOutput').classList.toggle('running', running === true);
+    const output = running === true ? 'Output running' : running === false ? 'Output stopped' : 'Output unknown';
+    if ($('genOutput').textContent !== output) $('genOutput').textContent = output;
+    $('genStop').classList.toggle('off', running === true);
+    $('genShape').textContent = shape ? shape[0].toUpperCase() + shape.slice(1) : 'Waiting for generator settings';
+    const hz = g?.freq_hz, duty = g?.duty_pct;
+    const periodic = hz > 0 && !['dc', 'noise'].includes(shape);
+    $('genHz').textContent = hz > 0 ? hz + ' Hz' : '—';
+    $('genVolts').textContent = Number.isFinite(g?.amp_v) ? g.amp_v + ' V' : '—';
+    $('genPct').textContent = Number.isFinite(duty) ? duty + ' %' : '—';
+    $('genPeriod').textContent = periodic ? duration(1 / hz) : '—';
+    const key = [shape, hz, duty].join('|');
+    if (key === lastPreview) return;
+    lastPreview = key;
+    const path = previewPath(shape, duty);
+    $('genPath').setAttribute('d', path);
+    $('genNoPreview').textContent = path || !g ? '' : shape === 'square' ? 'Waiting for duty cycle' : 'Preview unavailable for this waveform';
+    $('genAxis').replaceChildren();
+    if (path && periodic) {
+      for (let i = 0; i <= 3; i++) {
+        const tick = document.createElement('span');
+        tick.textContent = i ? duration(i / hz) : '0 s';
+        $('genAxis').append(tick);
+      }
+    }
+  }
+
   BJ.on('o2', ({ o2: d, replay }) => {
     if (!d) return;
     BJ.S.o2 = d; st = d.status || {}; live = !!d.connected;
@@ -245,8 +338,7 @@
     $('o2Badge').textContent = live ? `${sim ? 'EMULATOR ' : ''}${st.port || ''}${st.firmware ? ' · ' + st.firmware.version : ''} · ${lk.mode === 'bridge' ? 'via app' : 'direct'}` : (lk.mode === 'bridge' ? 'app bridge' : 'not connected');
     $('o2Badge').className = 'badge ' + (live ? (sim ? 'emu' : 'ok') : '');
     const mode = live ? String(st.mode || '').toUpperCase() : '';
-    document.body.dataset.o2mode = mode;
-    document.querySelectorAll('#modeRow .mode').forEach((b) => b.classList.toggle('on', mode === b.dataset.mode.toUpperCase()));
+    followMode(mode);
     // DMM
     const m = st.dmm || {};
     const fresh = live && (Number.isFinite(m.value) || m.overload) &&
@@ -276,30 +368,31 @@
     $('mStats').textContent = stats ? `min ${BJ.sig(stats.min, 4)} · avg ${BJ.sig(stats.sum / stats.n, 4)} · max ${BJ.sig(stats.max, 4)} (${stats.n})` : '';
     // scope state → controls
     const ss = st.scope_state;
-    if (ss) {
+    if (mode === 'SCOPE') {
       const lb = st.scope || {};
       setSel($('selTb'), parseTbNs(lb.timebase), fmtTb); setSel($('selV1'), vdMv(lb.ch1_vdiv), fmtVd); setSel($('selV2'), vdMv(lb.ch2_vdiv), fmtVd);
-      $('en1').checked = !!ss.en1; $('en2').checked = !!ss.en2;
-      document.querySelectorAll('[data-coup]').forEach((b) => b.classList.toggle('on', Number(!!ss['coup' + b.dataset.coup]) === +b.dataset.dc));
-      document.querySelectorAll('[data-edge]').forEach((b) => b.classList.toggle('on', +b.dataset.edge === ss.trigEdge));
-      if (document.activeElement !== $('trMode')) $('trMode').value = ss.trigMode;
-      if (document.activeElement !== $('trSrc')) $('trSrc').value = ss.trigSrc;
-      if (document.activeElement !== $('trLevel')) $('trLevel').value = ss.trigLevel;
+      for (const ch of [1, 2]) {
+        const enabled = ss?.['en' + ch] ?? lb['ch' + ch + '_enabled'];
+        $('en' + ch).indeterminate = enabled == null;
+        $('en' + ch).checked = !!enabled;
+      }
+      document.querySelectorAll('[data-coup]').forEach((b) => b.classList.toggle('on', Number(ss?.['coup' + b.dataset.coup]) === +b.dataset.dc));
+      document.querySelectorAll('[data-edge]').forEach((b) => b.classList.toggle('on', +b.dataset.edge === ss?.trigEdge));
+      if (document.activeElement !== $('trMode')) $('trMode').value = ss?.trigMode ?? '';
+      if (document.activeElement !== $('trSrc')) $('trSrc').value = ss?.trigSrc ?? '';
+      if (document.activeElement !== $('trLevel')) $('trLevel').value = ss?.trigLevel ?? 128;
       const tv = trigVolts(); $('trLevelV').textContent = tv == null ? '—' : `${BJ.sig(tv, 3)} V (${ss.trigLevel})`;
       $('scTb').textContent = fmtTb(parseTbNs(lb.timebase)); $('scV1').textContent = fmtVd(vdMv(lb.ch1_vdiv));
-      $('scRun').textContent = ss.running ? 'Stop' : 'Run';
+      $('scRun').textContent = (ss?.running ?? lb.running) ? 'Stop' : 'Run';
     }
     // generator
-    const g = st.gen;
-    if (g) {
-      if (document.activeElement !== $('genWave')) $('genWave').value = g.wave;
-      if (document.activeElement !== $('genFreq')) $('genFreq').value = g.freq_hz;
-      if (document.activeElement !== $('genAmp')) $('genAmp').value = g.amp_v;
-      $('genRo').textContent = `${g.running ? 'RUN' : 'stopped'} · ${g.wave_name} · ${BJ.sig(g.freq_hz, 6)} Hz · ${g.amp_v} V`;
-    }
+    if (mode === 'GEN') renderGen(st.gen);
+    $('genAlert').hidden = !live || mode === 'GEN' || st.gen?.running !== true;
     $('capBtn').disabled = !live || mode !== 'SCOPE';
-    if (mode !== 'SCOPE') $('scInfo').textContent = live ? `scope idle (device in ${mode})` : '—';
-    if (mode !== 'SCOPE') { if (lastScope) { lastScope = null; scopeChart.render(); } renderMeas(); }
+    if (mode !== 'SCOPE') {
+      $('scInfo').textContent = 'Waiting for a scope frame';
+      if (lastScope) { lastScope = null; scopeChart.render(); renderMeas(); }
+    }
     gate();
   });
 
@@ -388,10 +481,13 @@
   function gate() {
     const on = BJ.S.o2Control && live;
     document.body.classList.toggle('o2-ro', !on);
+    $('genQuickStop').disabled = !on || $('genAlert').hidden;
+    $('genHint').hidden = !!on;
     document.querySelectorAll('#pO2 .col.side button, #pO2 .col.side select, #pO2 .col.side input, #modeRow .mode, .sc-quick .sc').forEach((el) => {
       if (el.id === 'mStatReset') return;
-      el.disabled = !on;
+      el.disabled = !on || !!el.closest('[hidden]');
     });
+    if (st.gen?.running !== false) $('genRun').disabled = true;
   }
   $('o2Ctl').onchange = async (e) => {
     const want = e.target.checked;
@@ -408,7 +504,7 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.sc'); if (!b || !b.closest('#pO2')) return;
     const what = b.dataset.sc;
-    if (what === 'runstop') return scope({ what: (st.scope_state || {}).running ? 'stop' : 'run' });
+    if (what === 'runstop') return scope({ what: (st.scope_state?.running ?? st.scope?.running) ? 'stop' : 'run' });
     const body = { what }; if (b.dataset.ch) body.ch = +b.dataset.ch; if (b.dataset.v) body.value = b.dataset.v;
     scope(body);
   });
@@ -431,8 +527,14 @@
   $('mHold').onclick = async () => msg(await BJ.api('/api/o2/dmm', { what: 'hold', value: 'toggle' }), 'hold toggled');
   $('mRel').onclick = async () => msg(await BJ.api('/api/o2/dmm', { what: 'rel', value: 'toggle' }), 'rel toggled');
   $('mStatReset').onclick = () => { stats = null; $('mStats').textContent = ''; };
-  const gen = async (action, value) => { const b = { action }; if (value !== undefined) b.value = value; msg(await BJ.api('/api/o2/gen', b), `generator ${action} ✓`); };
-  $('genRun').onclick = () => gen('run'); $('genStop').onclick = () => gen('stop');
+  const gen = async (action, value) => {
+    // A mode change can blur an input and dispatch its pending change.
+    if (!live || !BJ.S.o2Control || (action !== 'stop' && activeMode !== 'GEN')) return;
+    const b = { action };
+    if (value !== undefined) b.value = value;
+    msg(await BJ.api('/api/o2/gen', b), `generator ${action} ✓`);
+  };
+  $('genRun').onclick = () => gen('run'); $('genStop').onclick = $('genQuickStop').onclick = () => gen('stop');
   $('genWave').onchange = () => gen('wave', +$('genWave').value);
   $('genFreq').onchange = () => gen('freq', +$('genFreq').value);
   $('genAmp').onchange = () => gen('amp', +$('genAmp').value);

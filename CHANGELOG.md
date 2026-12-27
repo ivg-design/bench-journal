@@ -6,6 +6,13 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.4 - 2026-12-27
+### Changed
+- The 2C23T now follows the device with dedicated multimeter, oscilloscope and signal generator views. The generator shows its reported settings, output state and a calculated preview for supported shapes.
+### Fixed
+- Zooming or panning away from continuity readings keeps the Open/Closed track and DMM plot in place.
+- Generator duty now updates from the device even if the setting was changed on the front panel.
+
 ## 0.4.3 - 2026-12-27
 ### Changed
 - Show local time on the Journal timeline and live charts. The session header still shows elapsed time.

@@ -374,6 +374,12 @@ try {
   await ev(() => { const a = document.getElementById('genAmp'); a.value = '1.5'; a.dispatchEvent(new Event('change')); }); await sleep(800);
   const g = (await state()).o2.status.gen;
   check('generator square 2500 Hz 1.5 V', g.wave === 1 && g.freq_hz === 2500 && g.amp_v === 1.5, JSON.stringify(g));
+  check('generator shows its own readback and preview, with both charts hidden', await waitFor(() =>
+    $('genBlk').offsetWidth && !$('dmmBlk').offsetWidth && !$('scopeBlk').offsetWidth &&
+    $('genHz').textContent === '2500 Hz' && $('genVolts').textContent === '1.5 V' &&
+    $('genDuty').value === '50' && $('genPath').getAttribute('d')?.startsWith('M0,100L200,100') &&
+    $('genOutput').textContent === 'Output stopped'));
+  await shot('focus-generator.png');
   check('generator offset refused (firmware has none)', (await api('/api/o2/gen', { action: 'offset', value: 0.5 })).error === 'unsupported');
   await page.click('#modeRow [data-mode=scope]'); await waitFor(() => document.body.dataset.o2mode === 'SCOPE', 15000); await sleep(2000);
 

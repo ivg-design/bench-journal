@@ -32,7 +32,14 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
 - **Guards:** above 20 V or above 5.1 A is refused, and so are protection values outside the supply's ranges.
 
 ## 2C23T (OpenScope firmware)
-**Control** must be switched on first; it is off every time the server starts.
+Press **2** to focus the 2C23T. The panel shows the mode reported by the instrument, including when
+**Control** is off. A change on the device also brings the panel back from another focused instrument
+or Composite unless a recording is active or the 2C23T has its own window. In **All**, the panel changes
+in place. On connection the panel waits for a mode announcement or a meter or scope reading. Some
+firmware only announces a mode after you change it on the device.
+
+To change the hardware mode or settings from the app, turn on **Control**. It starts off each time the
+server starts. The mode buttons send commands to the instrument. Following the device leaves control off.
 - **DMM:** a function grid (DCV, ACV, Ω, continuity, diode, capacitance, DCA, ACA, DCmA, ACmA, °C, °F, Auto), plus
   Hold, Rel and min/avg/max. Some firmware sends changes only. **Last received** marks an older reading.
   **HOLD/REL unknown** means the meter has not confirmed those switches over USB.
@@ -40,6 +47,7 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
   diode and continuity mode switches units. The app labels a valid overload as Open and a valid reading
   from 0 up to, but excluding, 50 Ω as Closed. A voltage alone cannot establish contact.
   The timeline keeps scrolling when the tips lift. OPEN leaves a gap in the numeric trace.
+  The continuity strip stays in place when you zoom or pan beyond a recorded contact.
 - **Meter history:** Ω, kΩ and MΩ share one resistance scale. Different quantities use separate colored
   axes. The left axis follows the latest quantity in view. Y inputs and cursors use its base unit.
   The journal and markers keep the units sent by the meter. For earlier readings choose the **session**
@@ -54,7 +62,11 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
   - **Measurements:** per channel: Vpp, Vrms, Vavg, Vmax, Vmin, frequency, period, duty ±, rise and fall. Each value
     is tagged **fw** (from the device) or **calc** (computed from the frame), and shows "—" when it can't be
     measured. In All view they are compact rows.
-- **Generator:** waveform, frequency, amplitude, duty, run/stop.
+- **Signal generator:** the header shows the output state, waveform, frequency, amplitude setting,
+  duty cycle and calculated period. The preview draws ideal square, sine, triangle, sawtooth and DC
+  shapes from the settings. Use the oscilloscope to measure the actual signal. A missing readback
+  shows as unknown. If the instrument reports a running generator in another mode, the header
+  keeps **Stop generator** available with control enabled.
 - **Capture:** saves the waveform as CSV + PNG into the session.
 - **Not offered:** a manual DMM range (the firmware auto-ranges) and a generator offset (no command for it).
 

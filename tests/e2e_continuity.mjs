@@ -60,7 +60,9 @@ try {
     await page.waitForSelector('#continuity', { visible: true });
     await page.waitForFunction(() => {
       const c = $('continuity').querySelector('canvas');
+      const chart = BJ.charts.dmm;
       return $('continuity').querySelector('strong').textContent === 'Last open' &&
+        Math.abs(chart.u.root.getBoundingClientRect().height - chart.plotEl.clientHeight) <= 1 &&
         c.width === Math.round(c.clientWidth * devicePixelRatio) && c.height === Math.round(c.clientHeight * devicePixelRatio);
     }, { timeout: 3000 });
     const trace = await page.evaluate(() => {
@@ -85,6 +87,77 @@ try {
     assert(trace.green && trace.fits && trace.clear, view + ' at ' + width + 'px ' + JSON.stringify(trace));
   }
   await checkTrace(1440, 'all');
+
+  // With a contact at the left edge and resistance readings after it, the
+  // same plot and cursor controls must stay put as the contact leaves view.
+  const zoom = await page.evaluate(async () => {
+    BJ.setView('o2');
+    const chart = BJ.charts.dmm, t = BJ.hist.dmm.at(-1)[0];
+    BJ.hist.dmm.push([t + 1, 24, 'kΩ', 'RES'], [t + 3, 165, 'kΩ', 'RES']);
+    const frames = [];
+    for (const start of [t - 1, t + 1, t - 40]) {
+      chart.setXRange(start, start === t - 40 ? t - 35 : t + 4);
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const plot = chart.plotEl.getBoundingClientRect();
+      frames.push({ y: plot.y, height: plot.height, cursor: chart.cs.getBoundingClientRect().y,
+        visible: !$('continuity').hidden, note: $('continuity').querySelector('span').textContent });
+    }
+    BJ.hist.dmm.splice(-2);
+    chart.resetView();
+    return frames;
+  });
+  assert(zoom.every(frame => frame.visible && frame.y === zoom[0].y && frame.height === zoom[0].height && frame.cursor === zoom[0].cursor), JSON.stringify(zoom));
+  assert.match(zoom[0].note, /Last closed/);
+  for (const frame of zoom.slice(1)) assert.match(frame.note, /No continuity/);
+  console.log('PASS zoom and pan preserve the continuity track, plot height and cursor controls');
+
+  // Front-panel changes arrive as polls even while remote control is off.
+  await page.evaluate(() => BJ.setView('o2'));
+  const gen = { running: true, wave: 1, wave_name: 'square', freq_hz: 731, amp_v: 1.7, duty_pct: 37 };
+  for (const mode of ['DMM', 'SCOPE', 'GEN', 'DMM', 'GEN']) {
+    const o2 = { ...sample.o2, status: { ...sample.o2.status, mode, gen } };
+    const panel = await page.evaluate(o2 => {
+      BJ.emit('o2', { o2 });
+      const visible = selector => document.querySelector(selector).getClientRects().length > 0;
+      const modes = ['dmm', 'scope', 'gen'];
+      return {
+        view: BJ.view.mode,
+        blocks: modes.filter(m => visible('#' + m + 'Blk')),
+        controls: modes.filter(m => visible('.ctl-' + m)),
+        writable: BJ.S.o2Control || !!document.querySelector('#modeRow .mode:enabled, #mHold:enabled, #selTb:enabled, #genRun:enabled'),
+        rows: BJ.hist.dmm,
+      };
+    }, o2);
+    const active = [mode.toLowerCase()];
+    assert.deepEqual(panel, { view: 'o2', blocks: active, controls: active, writable: false, rows: sample.rows }, mode);
+  }
+  const readback = await page.$eval('#genBlk', el => el.innerText);
+  for (const field of [/\brun(?:ning)?\b/i, /square/i, /731\s*Hz/i, /1\.70*\s*V/i, /37\s*%/]) assert.match(readback, field);
+  assert.equal(await page.$eval('#genDuty', el => el.value), '37');
+  assert.equal(await page.$eval('#genPath', el => el.getAttribute('d').split('L')[1]), '148,100');
+  const external = await page.evaluate(() => {
+    const prev = BJ.S.o2;
+    BJ.setView('dps');
+    BJ.emit('o2', { o2: prev });
+    const same = BJ.view.mode;
+    const scope = { running: true, timebase: '200U', ch1_vdiv: '500M', ch1_enabled: true };
+    BJ.emit('o2', { o2: { ...prev, status: { ...prev.status, mode: 'SCOPE', scope, scope_state: null } } });
+    const changed = BJ.view.mode, timebase = $('selTb').value, visible = !$('genAlert').hidden;
+    BJ.emit('o2', { o2: { ...prev, status: { ...prev.status, mode: null } } });
+    const waiting = !$('o2Waiting').hidden && !$('genBlk').offsetWidth && !$('scopeBlk').offsetWidth && !$('dmmBlk').offsetWidth;
+    BJ.emit('o2', { o2: prev });
+    return { same, changed, timebase, visible, waiting };
+  });
+  assert.deepEqual(external, { same: 'dps', changed: 'o2', timebase: '200000', visible: true, waiting: true });
+  const offline = await page.evaluate(() => {
+    BJ.emit('disconnect');
+    return { text: $('genBlk').textContent, values: ['genFreq', 'genAmp', 'genDuty'].map(id => $(id).value) };
+  });
+  assert.doesNotMatch(offline.text, /\brun(?:ning)?\b|square|731|1\.7|37\s*%/i);
+  assert.deepEqual(offline.values, ['', '', '']);
+  assert.deepEqual(writes, []);
+  console.log('PASS read-only mode follows polls, preserves DMM history, and clears generator data on disconnect');
+
   await page.reload({ waitUntil: 'networkidle0' });
   await prepare();
   await page.evaluate(state => BJ.emit('state', state), { ...initial, o2: sample.o2, history: { dps: [], dmm: sample.rows } });

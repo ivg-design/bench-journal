@@ -122,10 +122,11 @@
     <div class="ph">
       <h2>2C23T</h2>
       <span class="badge" id="o2Badge">—</span>
-      <div class="seg modes" id="modeRow" title="Device mode (needs “control”)">
-        <button class="mode" data-mode="dmm">DMM</button><button class="mode" data-mode="scope">Scope</button><button class="mode" data-mode="gen">Gen</button>
+      <div class="seg modes" id="modeRow" role="group" aria-label="2C23T mode" title="Follows the device. Enable control to change the hardware mode.">
+        <button class="mode" data-mode="dmm" aria-controls="dmmBlk">DMM</button><button class="mode" data-mode="scope" aria-controls="scopeBlk">Oscilloscope</button><button class="mode" data-mode="gen" aria-controls="genBlk">Signal generator</button>
       </div>
       <label class="toggle" title="Off: read-only. On: the controls send commands to the 2C23T. Off at every server start."><input type="checkbox" id="o2Ctl"><span>control</span></label>
+      <span id="genAlert" hidden>Generator running <button class="btn sm off" id="genQuickStop" disabled>Stop generator</button></span>
       <span class="grow"></span>
       <button class="icon popout" data-popout="o2" aria-label="Open 2C23T in its own window" title="Open in its own window" hidden>⧉</button>
       <button class="icon focus" data-focus="o2" aria-label="Focus 2C23T" title="Focus (2)">⤢</button>
@@ -133,14 +134,15 @@
     <div class="linkbar" id="o2Link"></div>
     <div class="pbody o2-body">
       <div class="col main">
-        <div class="blk dmmblk" id="dmmBlk">
+        <div id="o2Waiting" role="status">Waiting for the 2C23T</div>
+        <div class="blk dmmblk" id="dmmBlk" aria-label="Multimeter" hidden>
           <div class="dmm">
             <div class="dmm-val"><b id="mVal">—</b><i id="mUnit"></i></div>
             <div class="dmm-meta"><span id="mFn">—</span><span id="mFlags"></span><span id="mStats"></span></div>
           </div>
           <div class="chartbox" id="cDmm"></div>
         </div>
-        <div class="blk scopeblk" id="scopeBlk">
+        <div class="blk scopeblk" id="scopeBlk" aria-label="Oscilloscope" hidden>
           <div class="scope-head">
             <span class="sc-info" id="scInfo">not in scope mode</span>
             <span class="grow"></span>
@@ -158,16 +160,39 @@
           </div>
           <div class="meas-compact" id="measCompact"></div>
         </div>
-        <div class="blk genblk" id="genBlk"><div class="gen-ro" id="genRo">—</div></div>
+        <div class="blk genblk" id="genBlk" aria-label="Signal generator" hidden>
+          <div class="gen-ro" id="genRo">
+            <div class="gen-title">
+              <h3 id="genShape">—</h3>
+              <strong id="genOutput" role="status">Output unknown</strong>
+            </div>
+            <dl class="gen-values">
+              <div><dt>Frequency</dt><dd id="genHz">—</dd></div>
+              <div><dt>Amplitude setting</dt><dd id="genVolts">—</dd></div>
+              <div><dt>Duty cycle</dt><dd id="genPct">—</dd></div>
+              <div><dt>Period</dt><dd id="genPeriod">—</dd></div>
+            </dl>
+          </div>
+          <figure class="gen-preview">
+            <figcaption>Waveform preview <span>Calculated from settings</span></figcaption>
+            <div class="gen-plot">
+              <svg viewBox="0 0 1200 400" preserveAspectRatio="none" aria-hidden="true">
+                <path id="genPath" vector-effect="non-scaling-stroke"></path>
+              </svg>
+              <span id="genNoPreview"></span>
+            </div>
+            <div id="genAxis" aria-hidden="true"></div>
+          </figure>
+        </div>
       </div>
       <div class="col side full">
-        <div class="group ctl-dmm">
+        <div class="group ctl-dmm" hidden>
           <h3>DMM function</h3>
           <div class="fgrid" id="dmmFuncs"></div>
           <div class="row"><button class="btn sm tg" id="mHold">Hold</button><button class="btn sm tg" id="mRel">Rel</button><button class="btn sm" id="mStatReset">Reset min/avg/max</button></div>
           <p class="hint">Ranging is automatic in the OpenScope firmware (no manual range command).</p>
         </div>
-        <div class="group ctl-scope">
+        <div class="group ctl-scope" hidden>
           <h3>Acquire <small>device</small></h3>
           <div class="row"><button class="btn sm sc" data-sc="run">Run</button><button class="btn sm sc" data-sc="stop">Stop</button><button class="btn sm sc" data-sc="single">Single</button><button class="btn sm sc" data-sc="auto">Auto</button></div>
           <h3>Timebase <small>device: changes the acquisition</small></h3>
@@ -186,12 +211,14 @@
             <div class="seg"><button data-edge="0" aria-label="rising" title="rising">↑</button><button data-edge="1" aria-label="falling" title="falling">↓</button></div></div>
           <div class="row"><input type="range" id="trLevel" aria-label="Trigger level" min="0" max="255" step="1"><b id="trLevelV">—</b></div>
         </div>
-        <div class="group ctl-gen">
-          <h3>Generator</h3>
-          <div class="row"><select id="genWave" aria-label="Generator waveform"></select><button class="btn sm" id="genRun">Run</button><button class="btn sm" id="genStop">Stop</button></div>
-          <div class="row"><label class="num">Freq <input id="genFreq" type="number" min="1" max="2000000" step="1"> Hz</label></div>
-          <div class="row"><label class="num">Amp <input id="genAmp" type="number" min="0.1" max="3.3" step="0.1"> V</label><label class="num">Duty <input id="genDuty" type="number" min="1" max="99" step="1"> %</label></div>
-          <p class="hint">No offset: the OpenScope firmware has no generator offset command.</p>
+        <div class="group ctl-gen" hidden>
+          <h3>Signal generator</h3>
+          <label>Waveform <select id="genWave" aria-label="Generator waveform"></select></label>
+          <label>Frequency <input id="genFreq" type="number" min="1" max="2000000" step="1"> Hz</label>
+          <label>Amplitude <input id="genAmp" type="number" min="0.1" max="3.3" step="0.1"> V</label>
+          <label>Duty cycle <input id="genDuty" type="number" min="1" max="99" step="1"> %</label>
+          <div class="row"><button class="btn" id="genRun" disabled>Run</button><button class="btn" id="genStop" disabled>Stop</button></div>
+          <p class="hint" id="genHint">Enable control to change settings or start the output.</p>
         </div>
         <div class="msg" role="status" id="o2Msg"></div>
       </div>

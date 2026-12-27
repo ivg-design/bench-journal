@@ -48,6 +48,10 @@ Events: `{"type":"mode","value":"SCOPE"}` (only when the device's announced mode
 
 ## Behaviour notes
 
+- **Generator display.** In GEN mode, status refreshes `GEN:?` and `GEN:DUTY:?` about once per second
+  when the command queue is free. Missing replies back off. Settings older than three seconds or from
+  before the latest mode announcement are unavailable to the GEN display. A `$GEN` reply by itself
+  does not identify the current screen, since the firmware answers this query in other modes.
 - **DMM changes:** the direct driver forwards each received reading to the journal and WebSocket clients.
   Some firmware sends changes only and leaves the optional switch query unanswered. Missing switch state
   is shown as unknown. Background status queries back off independently of explicit control requests.

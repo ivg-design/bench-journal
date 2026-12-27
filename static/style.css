@@ -225,10 +225,9 @@ table.prot input { width: 76px; padding: 2px 5px }
 
 /* ---------- 2C23T */
 .blk { display: flex; flex-direction: column; min-height: 0; gap: 4px }
-.dmmblk { flex: 1 } .scopeblk { flex: 1.5 } .genblk { flex: none }
-body[data-o2mode=SCOPE] .dmmblk { flex: .8 } body[data-o2mode=SCOPE] .scopeblk { flex: 2.2 }
-body[data-o2mode=DMM] .scopeblk { flex: 1 }
-body:not([data-o2mode=GEN]) .genblk { display: none }
+#pO2 .ph { flex-wrap: wrap }
+#o2Waiting { margin: auto; color: var(--mut); text-align: center }
+.o2-body .blk { flex: 1 }
 .dmm { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; background: var(--panel-2); border-radius: 6px; padding: 3px 12px; flex: none }
 .dmm-val b { font: 500 clamp(28px, 3.3vw, 52px)/1.05 var(--f-num); color: var(--c-dmm); font-variant-numeric: tabular-nums }
 body.mode-focus .dmm-val b { font-size: clamp(40px, 5vw, 84px) }
@@ -242,7 +241,6 @@ body.mode-focus .dmm-val b { font-size: clamp(40px, 5vw, 84px) }
 #continuity strong.closed { color: var(--c-dmm); background: #183428 }
 #continuity span { margin-left: auto; color: var(--tx); font: 11px var(--f-num) }
 #continuity canvas { display: block; height: 46px; width: 100% }
-.dmmblk:has(#continuity:not([hidden])) { flex: 1.65 }
 body.mode-all #continuity canvas { height: 33px }
 body.mode-all #continuity div { font-size: 11px; gap: 5px }
 body.mode-all #continuity span { font-size: 10px }
@@ -251,8 +249,42 @@ body.mode-all #continuity span { font-size: 10px }
 .sc-quick { display: inline-flex; align-items: center; gap: 3px } .sc-quick b { font: 500 11px var(--f-num); min-width: 40px; text-align: center }
 body.mode-focus .sc-quick { display: none }
 .meas b { color: var(--tx); font-weight: 500 } .meas .c1 { color: var(--c-ch1) } .meas .c2 { color: var(--c-ch2) }
-.gen-ro { font: 500 22px var(--f-num); padding: 8px 12px; background: var(--panel-2); border-radius: 6px }
-.seg.modes button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600 }
+.seg.modes button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; opacity: 1 }
+.seg.modes button:disabled { opacity: .85 }
+#genAlert { display: inline-flex; gap: 8px; align-items: center; color: #ff9988 }
+.genblk { container-type: inline-size; overflow: auto }
+.gen-ro { padding: 16px 20px 20px; border-radius: var(--r); background: var(--panel-2) }
+.gen-title, .gen-preview figcaption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px }
+.gen-title h3 { margin: 0; font: 550 20px var(--f-ui) }
+#genOutput { display: inline-flex; align-items: center; gap: 7px; color: var(--mut); font: 550 13px var(--f-ui) }
+#genOutput::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+#genOutput.running { color: #ff9988 }
+.gen-values { display: grid; grid-template-columns: 1.3fr 1fr .9fr 1fr; margin: 20px 0 0; gap: 14px }
+.gen-values dt { color: var(--mut); font-size: 12px }
+.gen-values dd { margin: 2px 0 0; font: 500 clamp(19px, 3.1cqw, 40px)/1.2 var(--f-num) }
+#genHz { color: var(--accent) }
+.gen-preview { margin: 0; flex: 1 0 190px; display: flex; flex-direction: column }
+.gen-preview figcaption { font-weight: 550; padding: 12px 4px 9px }
+.gen-preview figcaption span, #genNoPreview { color: var(--mut); font-size: 12px; font-weight: 400 }
+.gen-plot { flex: 1; position: relative; display: grid; place-items: center; text-align: center;
+  background-color: #0e1217; border: 1px solid var(--line-2); border-radius: 5px;
+  background-image: linear-gradient(to right, var(--line-2) 1px, transparent 1px),
+    linear-gradient(to right, var(--line) 1px, transparent 1px), linear-gradient(var(--line) 1px, transparent 1px);
+  background-size: calc(100% / 3) 100%, calc(100% / 12) 100%, 100% 12.5% }
+.gen-plot svg { position: absolute; inset: 0; width: 100%; height: 100% }
+#genPath { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round }
+#genAxis { display: grid; grid-template-columns: 1fr 2fr 2fr 1fr; text-align: center; font: 11px var(--f-num); color: var(--mut); padding: 6px 0 }
+#genAxis :first-child { text-align: left }
+#genAxis :last-child { text-align: right }
+.group.ctl-gen { gap: 14px; padding: 14px 6px }
+.ctl-gen label { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(90px, 1.25fr) 21px; align-items: center; gap: 6px; color: var(--mut) }
+.ctl-gen input, .ctl-gen select { font: 13px var(--f-num); color: var(--tx); padding: 7px 9px; opacity: 1; -webkit-text-fill-color: currentColor }
+.ctl-gen .btn { flex: 1; padding-block: 8px }
+@container (max-width: 660px) {
+  .gen-values { grid-template-columns: 1fr 1fr }
+  .gen-values dd { font-size: clamp(16px, 4.2cqw, 26px) }
+  .gen-ro { padding: 12px }
+}
 .fgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px }
 .fgrid button { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 5px; padding: 4px 2px; cursor: pointer; font: 11.5px var(--f-num); color: var(--mut) }
 .fgrid button.on { border-color: var(--c-dmm); color: var(--c-dmm) }
@@ -261,8 +293,7 @@ body.mode-focus .sc-quick { display: none }
 .ch { background: var(--panel-2); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px }
 .ch h4 { margin: 0; font-size: 12px } .ch1 h4 { color: var(--c-ch1) } .ch2 h4 { color: var(--c-ch2) }
 .ch select { width: 72px }
-body:not([data-o2mode=DMM]) .ctl-dmm, body:not([data-o2mode=SCOPE]) .ctl-scope, body:not([data-o2mode=GEN]) .ctl-gen { opacity: .45 }
-body.o2-ro #pO2 .col.side .group { opacity: .75 }
+body.o2-ro #pO2 .group button.on { opacity: 1 }
 
 /* ---------- microscope */
 .camtools { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap }
@@ -494,11 +525,11 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   .views button { flex: auto }
   body.mode-all #stage { display: flex; flex-direction: column; overflow: auto }
   body.mode-all #stage .panel { flex: none; min-height: 400px }
-  body.mode-all #stage #pO2 { height: 660px }
+  body.mode-all #stage #pO2 { height: 560px }
   body.mode-focus .panel { overflow: auto }
   body.mode-focus .pbody { flex-direction: column; flex: 1 0 auto }
   body.mode-focus .pbody .main { flex: 1 0 400px }
-  body.mode-focus .o2-body .main { flex-basis: 820px }
+  body.mode-focus .o2-body .main { flex-basis: 490px }
   body.mode-focus .pbody .side { width: 100%; overflow: visible }
   body.mode-focus .dps-body .side { display: contents }
   body.mode-focus .dps-body .main { display: contents }
@@ -523,9 +554,8 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   .scope-main .measpanel { flex: 0 1 180px; width: 100%; flex-direction: row }
   .scope-main .chartbox { min-height: 210px }
   .scopeblk { min-height: 440px }
-  body.mode-all #stage #pO2, body.mode-focus .o2-body .main { min-height: 850px }
-  body.mode-focus .o2-body .main:has(#continuity:not([hidden])) { min-height: 1060px }
-  body.mode-all #stage #pO2:has(#continuity:not([hidden])) { min-height: 980px }
+  body.mode-all #stage #pO2, body.mode-focus .o2-body .main { min-height: 580px }
+  #modeRow button { padding-inline: 6px }
   .meas-compact, .sc-quick, .tools, .caltabs { overflow-x: auto; max-width: 100% }
   .tools button, .caltabs button { flex: none }
 }
