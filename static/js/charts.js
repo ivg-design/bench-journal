@@ -18,7 +18,7 @@ const VDIV_STEPS = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 
 function tfmtScope(s) { const a = Math.abs(s); return a === 0 ? '0' : a < 1e-6 ? (s * 1e9).toFixed(0) + 'ns' : a < 1e-3 ? (s * 1e6).toFixed(a < 1e-5 ? 1 : 0) + 'µs' : a < 1 ? (s * 1e3).toFixed(a < 1e-2 ? 2 : 1) + 'ms' : s.toFixed(2) + 's'; }
 BJ.tfmtScope = tfmtScope;
 function niceStep(span, n = 10) { const raw = span / n; const p = Math.pow(10, Math.floor(Math.log10(raw))); const m = raw / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
-function clock(t) { const d = new Date(t * 1000); return d.toLocaleTimeString([], { hour12: false }) + '.' + String(Math.floor((t % 1) * 10)); }
+function clock(t) { return BJ.localTime(t, 1); }
 let uidN = 0;
 
 class ChartBox {
@@ -93,8 +93,12 @@ class ChartBox {
     const self = this;
     const scales = { x: { time: this.time, auto: false, range: (u, mn, mx) => [mn, mx] } };
     for (const k of Object.keys(this.o.scales || {})) scales[k] = { auto: true, range: (u, mn, mx) => self.yRange(k, mn, mx) };
-    const tlab = (u, v) => { const span = (u.scales.x.max - u.scales.x.min) || 1; return v.map((t) => t == null ? '' : new Date(t * 1000).toLocaleTimeString([], span > 600 ? { hour12: false, hour: '2-digit', minute: '2-digit' } : { hour12: false, minute: '2-digit', second: '2-digit' })); };
-    const axes = [{ ...AXIS, size: 26, values: this.time ? tlab : (u, v) => v.map(tfmtScope) }];
+    const tlab = (u, v) => {
+      const step = v.length > 1 ? v[1] - v[0] : 1;
+      const precision = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+      return v.map(t => t == null ? '' : BJ.localTime(t, precision));
+    };
+    const axes = [{ ...AXIS, size: 26, ...(this.time ? { space: 86, values: tlab } : { values: (u, v) => v.map(tfmtScope) }) }];
     (this.o.axes || []).forEach((a, k) => axes.push({
       ...AXIS, stroke: a.color || AXIS.stroke, scale: a.scale, side: a.side ?? 3,
       size: (u, vals) => a.optional && !self.activeScales?.has(a.scale) ? 0 :
@@ -107,7 +111,7 @@ class ChartBox {
       width: Math.max(100, this.plotEl.clientWidth), height: Math.max(60, this.plotEl.clientHeight),
       legend: { show: true, live: true }, scales, axes,
       cursor: { drag: { x: true, y: true, uni: 12, setScale: false } },
-      series: [{ value: (u, v) => v == null ? '' : (this.time ? new Date(v * 1000).toLocaleTimeString([], { hour12: false }) : tfmtScope(v)) },
+      series: [{ value: (u, v) => v == null ? '' : (this.time ? BJ.localTime(v) : tfmtScope(v)) },
         ...this.o.series.map((s) => ({ label: s.label, stroke: s.stroke, width: 1.4, scale: s.scale, points: s.points || { show: false }, value: (u, v) => v == null ? '—' : s.format ? s.format(self, v) : BJ.sig(v, 4) }))],
       hooks: { setSelect: [(u) => self.onSelect(u)], draw: [(u) => { self.drawMarks(u); self.drawCursors(u); }] },
     }, [[], ...this.o.series.map(() => [])], this.plotEl);

@@ -114,6 +114,27 @@ try {
   await page.waitForFunction(start => BJ.charts.dmm.u.scales.x.max > start + 0.25, { timeout: 3000 }, replay.start);
   assert(await page.evaluate(() => BJ.charts.dmm.u.data[1][0] === 24070 && !BJ.charts.dmm.hold));
   console.log('PASS moving timeline retains Ω, kΩ and MΩ through OPEN and voltage changes, with original raw units');
+  await page.emulateTimezone('America/New_York');
+  const times = await page.evaluate(() => {
+    const at = '2026-12-27T05:07:03.125Z', ts = Date.parse(at) / 1000;
+    BJ.S.session = { id: 'clock-test', counts: { events: 0, notes: 0 } };
+    BJ.emit('event', { type: 'event', event: { t: at, ts, t_rel: 85, type: 'note', text: 'timing', source: 'ui', seq: 1 } });
+    const row = $('timeline').firstElementChild;
+    const ticks = id => {
+      const u = BJ.charts[id].u;
+      return u.axes[0].values(u, [ts, ts + 5]);
+    };
+    return { timestamp: row.querySelector('.tt').textContent, tooltip: row.querySelector('.tt').title,
+      remove: row.querySelector('.remove-entry').getAttribute('aria-label'), dps: ticks('dps'), meter: ticks('dmm'),
+      summer: BJ.localTime('2026-07-10T17:30:45.100Z', 1) };
+  });
+  assert.equal(times.timestamp, '00:07:03');
+  assert.deepEqual(times.dps, ['00:07:03', '00:07:08']);
+  assert.deepEqual(times.meter, times.dps);
+  assert.equal(times.summer, '13:30:45.1');
+  assert.match(times.tooltip, /0:01:25 elapsed/);
+  assert.equal(times.remove, 'Remove note at 00:07:03');
+  console.log('PASS journal and time axes use local hours, minutes and seconds, including midnight and daylight time');
   const after = await requireEmulators(base);
   assert(!after.session && !after.o2_control && !after.camera_tabs && after.dps.status.output === 'STOP');
   assert.deepEqual(writes, []);

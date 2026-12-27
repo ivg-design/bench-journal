@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.3 - 2026-12-27
+### Changed
+- Show local time on the Journal timeline and live charts. The session header still shows elapsed time.
+
 ## 0.4.2 - 2026-12-27
 ### Fixed
 - Keep DMM traces on the moving timeline when the range or function changes. Compatible ranges share

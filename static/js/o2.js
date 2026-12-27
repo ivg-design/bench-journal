@@ -118,7 +118,7 @@
     const badge = continuity.querySelector('strong');
     const note = continuity.querySelector('span');
     const hit = events.findLast(e => e.state === 'Closed' && e.t <= x1);
-    const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
+    const clock = BJ.localTime;
     const m = live && st.mode === 'DMM' && st.dmm || {};
     const current = contactState([0, m.value, m.unit, m.function, m.overload, m.status]);
     const recent = Number.isFinite(m.age_ms) && m.age_ms >= 0 && m.age_ms < 3000;

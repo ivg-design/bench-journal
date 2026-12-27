@@ -42,6 +42,12 @@ BJ.fmt = (v, d) => (v === null || v === undefined || Number.isNaN(v)) ? '—' : 
 BJ.sig = (v, n = 4) => { if (v === null || v === undefined || !isFinite(v)) return '—'; const a = Math.abs(v); if (a === 0) return '0'; return a >= 1e5 || a < 1e-3 ? Number(v).toPrecision(n) : String(Number(Number(v).toPrecision(n))); };
 BJ.esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 BJ.hms = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+BJ.localTime = (time, precision = 0) => {
+  const d = new Date(typeof time === 'number' ? time * 1000 : time);
+  if (time == null || !Number.isFinite(d.getTime())) return '—';
+  const hms = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  return precision ? hms + '.' + String(d.getMilliseconds()).padStart(3, '0').slice(0, precision) : hms;
+};
 BJ.toast = (text, bad) => { const t = $('toast'); t.textContent = text; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), bad ? 7000 : 3500); };
 BJ.setMsg = (el, r, okText) => {
   if (r.ok) { el.className = 'msg ok'; el.textContent = okText || 'ok'; }

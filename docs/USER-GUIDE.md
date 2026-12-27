@@ -130,6 +130,9 @@ Stop video recording and let scope captures finish before stopping the session. 
 before starting another or changing projects. Inside a project, sessions and reports live under its folder.
 Use `benchctl session resume ID` to continue a stopped journal in the current project.
 
+The Journal timeline and live DMM and DPS charts use the computer's local 24-hour clock. Hover over
+a timeline time to see its recorded date, offset and elapsed time. The header shows session duration.
+
 While a session is running, open **Journal → Timeline** and select **Remove** next to a note or marker
 you added there. **Undo** restores it at its original time. You can undo up to 100 removals, newest first,
 until the session ends. Device activity, automatic notes and agent entries stay in the journal.
