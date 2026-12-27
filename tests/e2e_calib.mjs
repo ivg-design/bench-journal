@@ -3,10 +3,13 @@
 // and re-check prompts. Headless Chrome whose fake camera plays a synthetic frame drawn at a known 30 px/mm
 // (tests/make_calib_video.py). Test server only (:8788).
 import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module'; import { execFileSync } from 'node:child_process';
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+import { fileURLToPath } from 'node:url';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'node', 'x.js'));
 const puppeteer = require('puppeteer-core');
+import { requireEmulators } from './require_emulators.mjs';
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
+await requireEmulators(BASE);
 const OUT = process.argv[3] || path.join(HERE, 'run-cal', 'shots');
 fs.mkdirSync(OUT, { recursive: true });
 const Y4M = path.join(OUT, 'calib.y4m');
@@ -19,7 +22,7 @@ const near = (a, b, rel) => Math.abs(a - b) <= Math.abs(b) * rel;
 const api = async (p, b, m = 'POST') => (await fetch(BASE + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify({ author: 'agent', ...b }) : undefined })).json();
 const TRUE_MMPP = 1 / G.px_per_mm;
 
-const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', userDataDir: fs.mkdtempSync('/tmp/bj-cal-'),
+const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-first-run', `--use-file-for-fake-video-capture=${Y4M}`], defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 } });
 const page = await b.newPage(); const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
 const ev = (fn, ...a) => page.evaluate(fn, ...a);
@@ -117,6 +120,12 @@ try {
 
   log('\n== grid');
   await page.click('#calTabs [data-ct=grid]');
+  await page.$eval('#cpPitch', (e) => (e.value = '0'));
+  resp = waitResp('/api/scope/calibrate/grid'); await page.click('#cpDetect'); r = await (await resp).json();
+  await page.waitForSelector('#cpMsg.bad');
+  check('invalid grid input reports the error and leaves Detect usable', !r.ok && (await txt('#cpMsg')).includes(r.message)
+    && await ev(() => !document.getElementById('cpDetect').disabled));
+  await page.$eval('#cpPitch', (e) => (e.value = '1'));
   await page.$eval('#cpName', (e) => (e.value = '')); await page.type('#cpName', 'checker 1 mm');
   resp = waitResp('/api/scope/calibrate/grid'); await page.click('#cpDetect'); r = await (await resp).json();
   check('grid: 54 corners, 33.33 µm/px (±0.1 %), rms < 2 µm', r.ok && r.n_points === 54 && near(r.calibration.mm_per_px, TRUE_MMPP, 0.001) && r.rms_um < 2, `${r.n_points} pts, rms ${r.rms_um} µm`);
@@ -129,6 +138,10 @@ try {
   const js = await ev((o) => { const m = BJ.camMath.measure(o.kind, o.points, BJ.cam.imgW(), BJ.cam.imgH(), BJ.ov.calibration); return [BJ.camMath.fmt(m), BJ.camMath.fmtU(m)]; }, line.overlay);
   check('browser mirror = server: value and ± uncertainty', js[0] === line.overlay.measure_text && js[1] === line.overlay.uncertainty.text, `${js.join(' ')} vs ${line.overlay.measure_text_u}`);
   check('overlay list shows the uncertainty', (await txt('#ovList')).includes(line.overlay.uncertainty.text), await txt('#ovList'));
+  check('scale bar uses the visible axis of an anisotropic calibration', await ev(() => {
+    const c = { model: { kind: 'scale', mm_per_px_x: 0.01, mm_per_px_y: 0.02 } };
+    return BJ.camMath.barPxMm(c) === 100 && BJ.camMath.barPxMm(c, 90) === 50 && BJ.camMath.barPxMm(c, 180) === 100;
+  }));
 
   log('\n== check: pass / fail, correction offered but never applied');
   await page.click('#calTabs [data-ct=check]');
@@ -151,6 +164,7 @@ try {
   await page.select('#calSel', twoId); await page.click('#calUse'); await sleep(600);
   chip = await txt('#calChip');
   check('switching profile → chip names the two-point calibration', /^CAL bar 10 mm/.test(chip) && (await api('/api/scope/overlays', null, 'GET')).calibration.id === twoId, chip);
+  check('switching profiles clears the previous correction offer', await ev(() => document.getElementById('cpFix').hidden && !BJ.cam.calPanel.state.last));
   const opts = await ev(() => [...document.querySelectorAll('#calSel option')].map((o) => o.textContent));
   check('profile list: 3 calibrations with method, µm/px, ±%', opts.length === 4 && opts.slice(1).every((o) => /^● .* · (two_point|ruler|grid_checker) · 1280×720 · 33\.3\d µm\/px ±/.test(o)), opts.slice(1).join(' | '));
 

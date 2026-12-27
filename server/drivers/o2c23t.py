@@ -39,6 +39,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -95,14 +96,16 @@ def parse_vdiv_mv(label):
     m = re.match(r"^(\d+(?:\.\d+)?)\s*(M|MV|V)$", str(label or "").strip(), re.I)
     if not m:
         return None
-    return float(m.group(1)) if m.group(2)[0] in "mM" else float(m.group(1)) * 1000
+    value = float(m.group(1)) * (1 if m.group(2)[0] in "mM" else 1000)
+    return value if 0 < value and math.isfinite(value) else None
 
 
 def parse_timebase_ns(label):
     m = re.match(r"^(\d+(?:\.\d+)?)\s*(N|U|M|S)S?$", str(label or "").strip(), re.I)
     if not m:
         return None
-    return float(m.group(1)) * {"N": 1, "U": 1e3, "M": 1e6, "S": 1e9}[m.group(2).upper()]
+    value = float(m.group(1)) * {"N": 1, "U": 1e3, "M": 1e6, "S": 1e9}[m.group(2).upper()]
+    return value if 0 < value and math.isfinite(value) else None
 
 
 def target_ns(v):
@@ -162,7 +165,9 @@ def parse_dmm_state(line):
         try:
             ref = float(p[3].strip().replace(",", "."))
         except ValueError:
-            ref = 0
+            return None
+        if not math.isfinite(ref):
+            return None
     return {"hold": h == "1", "rel": r == "1", "ref": ref}
 
 
@@ -279,10 +284,6 @@ def _js_num(x):
     return s.replace(".", ",")
 
 
-def is_capturable(snap):
-    return bool((snap["ch1En"] and snap["wave1"]) or (snap["ch2En"] and snap["wave2"]))
-
-
 def capture_to_csv(snap):
     """scope_captures.js captureToCsv: Zeit_ns;CH1_mV;CH2_mV, semicolons, decimal commas, CRLF."""
     tb_ns = parse_timebase_ns(snap["tb"]) or 0
@@ -348,13 +349,28 @@ def safe_out_path(p, ext):
         raise Refusal("bad_path", "firmware-like file names are not written")
     try:
         parent = os.path.realpath(os.path.dirname(ab), strict=True)
-        resolved = os.path.join(parent, os.path.basename(ab))
-        actual = os.path.realpath(resolved) if os.path.exists(resolved) else resolved
-    except OSError:
+    except (OSError, ValueError):
         raise Refusal("bad_path", f"refusing to write {ab}: destination is UNVERIFIED (device drive or unverified volume)")
-    if actual == "/Volumes" or actual.startswith("/Volumes/"):
+    # Include dangling links (exists() is false for those) and the macOS Data
+    # volume alias. A capture must not follow an existing name onto a device.
+    if (not os.path.isdir(parent) or os.path.islink(ab) or "\0" in ab
+            or re.match(r"^/(?:system/volumes/data/)?volumes(?:/|$)", parent, re.I)):
         raise Refusal("bad_path", f"refusing to write {ab}: destination is UNVERIFIED (device drive or unverified volume)")
     return ab
+
+
+def _write_capture(path, save):
+    """Finish the file before replacing its name. Never truncate a link target."""
+    parent = os.path.realpath(os.path.dirname(path), strict=True)
+    destination = safe_out_path(os.path.join(parent, os.path.basename(path)), os.path.splitext(path)[1].lower())
+    with tempfile.NamedTemporaryFile(dir=parent, delete=False) as f:
+        tmp = f.name
+    try:
+        save(tmp)
+        os.replace(tmp, destination)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 # ---------------------------------------------------------------- port selection (never opens a port)
@@ -515,7 +531,7 @@ class O2C23TDirect:
 
     async def connect(self, port=None):
         self._bind_loop()
-        async with self._conn_lock:
+        async with self._conn_lock, self._queue:
             if self._connected():
                 if port is None or port == self._port:
                     return {"ok": True, "cmd": "connect", "already": True, **self.info()}
@@ -533,7 +549,8 @@ class O2C23TDirect:
             p = pick["port"]
             holders = await asyncio.to_thread(port_holders, p)
             if holders:
-                names = [f"{process_name(x) if x != 'unknown' else 'unknown process'} (pid {x})" for x in holders]
+                names = [f"{await asyncio.to_thread(process_name, x) if x != 'unknown' else 'unknown process'} (pid {x})"
+                         for x in holders]
                 held_by = ", ".join(names)
                 self._held = {"port": p, "pids": holders}
                 return {"ok": False, "cmd": "connect", "error": "held", "port": p, "held_by": held_by,
@@ -553,12 +570,18 @@ class O2C23TDirect:
             self._reader = threading.Thread(target=self._read_loop, args=(ser,), name="o2c23t-reader", daemon=True)
             self._reader.start()
             # As the app does on connect: identity and generator state.
-            ver = self._wait_for(lambda l: l.startswith("$VER,"), 2.0)
-            await self._send("VER?")
-            await ver
-            gen = self._wait_for(lambda l: l.startswith("$GEN,"), 2.0)
-            await self._send("GEN:?")
-            await gen
+            try:
+                if not await self._query_state("VER?", "$VER,") or not self.t["ver"]:
+                    raise Refusal("timeout", "no valid OpenScope version reply within 2 s")
+                if not await self._query_state("GEN:?", "$GEN,") or not self.t["gen"]:
+                    raise Refusal("timeout", "no valid generator state reply within 2 s")
+                self._require_connected()
+            except asyncio.CancelledError:
+                await asyncio.to_thread(self._close)
+                raise
+            except Refusal as e:
+                await asyncio.to_thread(self._close)
+                return {"ok": False, "cmd": "connect", "error": e.code, "message": str(e), "port": p}
             self._emit({"type": "connected", "port": p})
             t = self.t
             return {"ok": True, "cmd": "connect", **self.info(),
@@ -566,7 +589,7 @@ class O2C23TDirect:
 
     async def release(self):
         self._bind_loop()
-        async with self._conn_lock:
+        async with self._conn_lock, self._queue:
             port = self._port
             await asyncio.to_thread(self._close)
             return {"ok": True, "cmd": "release", "released": port}
@@ -578,7 +601,10 @@ class O2C23TDirect:
         cmd = str(req.get("cmd") or "")
         try:
             if cmd in WRITE_CMDS:
+                ser = self._ser
                 async with self._queue:
+                    if self._ser is not ser:
+                        raise Refusal("not_connected", "the 2C23T connection changed")
                     r = await self._run(cmd, req)
             else:
                 r = await self._run(cmd, req)
@@ -646,10 +672,15 @@ class O2C23TDirect:
             buf += data.decode("utf-8", errors="replace")
             parts = re.split(r"\r\n|\n|\r", buf)
             buf = parts.pop()
+            if len(buf) > 4096:
+                buf = ""  # recover if a corrupt stream loses line delimiters
             for line in parts:
                 line = line.strip()
-                if line:
-                    self._on_line(line)
+                if line and len(line) <= 4096:
+                    try:
+                        self._on_line(line)
+                    except (ValueError, OverflowError):
+                        continue  # ignore malformed numeric telemetry, keep the reader alive
         if err is not None and not self._stop.is_set() and self._ser is ser:
             self._stop.set()
             try:
@@ -684,7 +715,8 @@ class O2C23TDirect:
     def _reset_telemetry(self):
         self.t = {"ver": None, "upd": None, "mode": None, "modeAt": 0, "lastDataMode": None, "dataAt": 0,
                   "dmm": None, "dmmState": None, "scope": None, "scopeState": None,
-                  "wave": {1: None, 2: None}, "waveAt": 0, "gen": None, "genMod": None, "freq": None, "shot": None}
+                  "wave": {1: None, 2: None}, "waveAt": 0, "frame": None, "pending": None,
+                  "gen": None, "genMod": None, "duty": None, "freq": None, "shot": None}
 
     def _on_line(self, line):
         """Reader thread: parse, keep the latest state, then hand the line to the loop for waiters/events."""
@@ -695,8 +727,17 @@ class O2C23TDirect:
             t = self.t
             if line.startswith("$MODE,"):
                 m = parts[1].upper() if len(parts) > 1 else ""
+                if m not in MODES.values():
+                    return
                 if m != t["mode"]:
                     ev = {"type": "mode", "value": m}
+                    t["pending"] = None
+                    if m == "SCOPE":
+                        t["frame"] = None
+                        t["scopeState"] = None
+                        t["wave"] = {1: None, 2: None}
+                    elif m == "DMM":
+                        t["dmmState"] = None
                 t["mode"], t["modeAt"] = m, now
             elif line.startswith("$VER,"):
                 t["ver"] = parse_ver(line)
@@ -708,11 +749,22 @@ class O2C23TDirect:
                 t["scopeState"] = parse_scope_state(line)
             elif line.startswith("$GENMOD,"):
                 t["genMod"] = parse_gen_mod(line)
-            elif line.startswith("$GEN,") and len(parts) >= 5:
-                wave = _js_int(parts[3])
-                t["gen"] = {"running": parts[1] == "1", "freq_hz": _js_int(parts[2]), "wave": wave,
-                            "wave_name": GEN_WAVES[wave] if 0 <= wave < len(GEN_WAVES) else None,
-                            "amp_v": _js_int(parts[4]) / 10, "at": _iso(now)}
+            elif line.startswith("$GEN,"):
+                values = _ints(parts[1:5])
+                if not values or len(values) != 4:
+                    return
+                run, freq, wave, amp = values
+                if not (run in (0, 1) and 1 <= freq <= 2000000 and 0 <= wave < len(GEN_WAVES) and 1 <= amp <= 33):
+                    return
+                t["gen"] = {"running": bool(run), "freq_hz": freq, "wave": wave,
+                            "wave_name": GEN_WAVES[wave], "amp_v": amp / 10,
+                            "duty_pct": t["duty"], "at": _iso(now)}
+            elif line.startswith("$DUTY,"):
+                if not parts[1].isdigit() or not 1 <= int(parts[1]) <= 99:
+                    return
+                t["duty"] = int(parts[1])
+                if t["gen"]:
+                    t["gen"] = {**t["gen"], "duty_pct": t["duty"]}
             elif line.startswith("$FREQ,"):
                 t["freq"] = {"ch1": parts[1] if len(parts) > 1 and parts[1] else None,
                              "ch2": parts[2] if len(parts) > 2 and parts[2] else None}
@@ -721,7 +773,11 @@ class O2C23TDirect:
             elif line.startswith("$DMM,") and len(parts) >= 5:
                 t["lastDataMode"], t["dataAt"] = "DMM", now
                 t["dmm"] = parse_dmm(parts, now)
-            elif line.startswith("$SCOPE,") and len(parts) >= 11:
+            elif line.startswith("$SCOPE,"):
+                t["pending"] = None
+                if (len(parts) < 11 or not parse_timebase_ns(parts[1]) or any(x not in ("0", "1") for x in parts[8:11])
+                        or any(parts[8 + ch] == "1" and not parse_vdiv_mv(parts[1 + ch]) for ch in (1, 2))):
+                    return
                 t["lastDataMode"], t["dataAt"] = "SCOPE", now
                 t["scope"] = {
                     "timebase": parts[1], "ch1_vdiv": parts[2], "ch2_vdiv": parts[3],
@@ -729,16 +785,25 @@ class O2C23TDirect:
                     "ch2_freq_hz": _js_int(parts[6]), "ch2_vpp_v": _js_int(parts[7]) / 1000,
                     "running": parts[8] == "1", "ch1_enabled": parts[9] == "1", "ch2_enabled": parts[10] == "1",
                     "at": _iso(now), "_at": now}
+                # A new header starts a new frame. Until all its enabled traces
+                # arrive, do not scale old samples with these new settings.
+                t["pending"] = {1: None, 2: None}
+                if not (t["scope"]["ch1_enabled"] or t["scope"]["ch2_enabled"]):
+                    t["wave"], t["frame"] = t["pending"], None
+                    t["pending"] = None
             elif line.startswith("$WAVE,") and len(parts) >= 3:
-                t["lastDataMode"], t["dataAt"] = "SCOPE", now
-                hx = parts[2]
-                try:
-                    samples = bytes.fromhex(hx[: len(hx) // 2 * 2])
-                except ValueError:
-                    samples = None
-                if samples is not None and parts[1] in ("1", "2"):
-                    t["wave"][int(parts[1])] = list(samples)
+                w, s = t["pending"], t["scope"]
+                if (w is None or parts[1] not in ("1", "2") or not s[f"ch{parts[1]}_enabled"]
+                        or not re.fullmatch(r"[0-9a-fA-F]{600}", parts[2])):
+                    return
+                w[int(parts[1])] = list(bytes.fromhex(parts[2]))
+                if all(w[ch] or not s[f"ch{ch}_enabled"] for ch in (1, 2)):
+                    t["wave"], t["pending"] = w, None
                     t["waveAt"] = now
+                    t["frame"] = {"scope": s, "state": t["scopeState"], "takenAt": now,
+                                  "tb": s["timebase"], "v1": s["ch1_vdiv"], "v2": s["ch2_vdiv"],
+                                  "ch1En": s["ch1_enabled"], "ch2En": s["ch2_enabled"],
+                                  "wave1": w[1], "wave2": w[2]}
         self._call_loop(self._dispatch, line, ev)
 
     def _call_loop(self, fn, *args):
@@ -822,19 +887,16 @@ class O2C23TDirect:
 
     async def _query_state(self, q, prefix):
         w = self._wait_for(lambda l: l.startswith(prefix), 2.0)
-        await self._send(q)
-        return await w
+        try:
+            await self._send(q)
+            return await w
+        finally:
+            if not w.done():
+                w.cancel()
 
     def _snapshot(self):
         with self._tlock:
-            t = self.t
-            s = t["scope"] or {}
-            return {"tb": s.get("timebase"), "v1": s.get("ch1_vdiv"), "v2": s.get("ch2_vdiv"),
-                    "ch1En": s["ch1_enabled"] if "ch1_enabled" in s else bool(t["wave"][1]),
-                    "ch2En": s["ch2_enabled"] if "ch2_enabled" in s else bool(t["wave"][2]),
-                    "wave1": list(t["wave"][1]) if t["wave"][1] else None,
-                    "wave2": list(t["wave"][2]) if t["wave"][2] else None,
-                    "takenAt": t["waveAt"] or time.time()}
+            return self.t["frame"]
 
     async def _run(self, cmd, req):
         t = self.t
@@ -843,6 +905,16 @@ class O2C23TDirect:
 
         if cmd == "status":
             self._require_connected()
+            # The streams carry no trigger/coupling or hold/relative settings.
+            # Read the initial state once before presenting the controls.
+            mode = self._current_mode()
+            if not self._queue.locked() and mode in ("DMM", "SCOPE"):
+                async with self._queue:
+                    if mode == "SCOPE" and t["scopeState"] is None:
+                        await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
+                    elif mode == "DMM" and t["dmmState"] is None:
+                        await self._query_state("DMM:?", "$DMMSTATE,")
+                self._require_connected()
             with self._tlock:
                 return {
                     "app": self._app_block(), "connected": True, "port": self._port,
@@ -871,25 +943,21 @@ class O2C23TDirect:
 
         if cmd == "scope":
             self._require_connected()
-            if not t["scope"] and not t["wave"][1] and not t["wave"][2]:
-                raise Refusal("no_data", "no $SCOPE/$WAVE frames received yet (is the device in scope mode?)")
+            snap = self._snapshot()
+            if not snap:
+                raise Refusal("no_data", "no complete $SCOPE/$WAVE frame with an enabled channel")
             csv_p = safe_out_path(req["csv"], ".csv") if req.get("csv") else None
             png_p = safe_out_path(req["png"], ".png") if req.get("png") else None
-            snap = self._snapshot()
-            with self._tlock:
-                out = {"scope": public_scope(t["scope"]) if t["scope"] else None, "scope_state": t["scopeState"],
-                       "wave_age_ms": int(_now_ms() - t["waveAt"] * 1000)}
+            out = {"scope": public_scope(snap["scope"]), "scope_state": snap["state"],
+                   "wave_age_ms": int(_now_ms() - snap["takenAt"] * 1000)}
             if csv_p:
-                if not is_capturable(snap):
-                    raise Refusal("no_data", "no enabled channel with samples")
                 data = capture_to_csv(snap)
-                await asyncio.to_thread(_write_text, csv_p, data)
+                await asyncio.to_thread(_write_capture, csv_p, lambda p: _write_text(p, data))
                 out["csv"] = csv_p
             if png_p:
-                await asyncio.to_thread(render_scope_png, snap, png_p)
+                await asyncio.to_thread(_write_capture, png_p, lambda p: render_scope_png(snap, p))
                 out["png"] = png_p
-            if not csv_p and not png_p:
-                out["channels"] = channel_data(snap)
+            out["capture_channels" if csv_p or png_p else "channels"] = channel_data(snap)
             return out
 
         if cmd == "mode":
@@ -900,11 +968,17 @@ class O2C23TDirect:
             for attempt in range(3):
                 w = self._wait_for(lambda l, m=m: l.upper() == f"$MODE,{m}", 1.5)
                 await self._send(f"MODE:{m}")
-                if await w:
-                    return {"mode": m, "confirmed": True, "attempts": attempt + 1}
+                announced = await w
                 # The device only announces a change: already there → no $MODE line.
-                if self._already_in(m):
-                    return {"mode": m, "confirmed": True, "attempts": attempt + 1, "already": True}
+                if announced or self._already_in(m):
+                    if m == "SCOPE":
+                        await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
+                    elif m == "DMM":
+                        await self._query_state("DMM:?", "$DMMSTATE,")
+                    # The generator can be enabled yet stopped in DMM mode.
+                    await self._query_state("GEN:?", "$GEN,")
+                    return {"mode": m, "confirmed": True, "attempts": attempt + 1,
+                            **({} if announced else {"already": True})}
             raise Refusal("no_confirm", f"device did not answer $MODE,{m} after 3 tries")
 
         if cmd == "key":
@@ -968,6 +1042,7 @@ class O2C23TDirect:
             await self._send(f"MODE:{f}")
             if not await w:
                 raise Refusal("no_confirm", f"no $DMM frame in {f} within 3 s")
+            await self._query_state("DMM:?", "$DMMSTATE,")
             return {"func": f, "reading": public_dmm(self.t["dmm"])}
         if what in ("hold", "rel"):
             v = req.get("value")
@@ -987,7 +1062,9 @@ class O2C23TDirect:
                 raise Refusal("timeout", "no $DMMSTATE reply within 2 s")
             want = arg == "1"
             st = self.t["dmmState"]
-            if st and st[what] != want:
+            if not st:
+                raise Refusal("no_confirm", "invalid $DMMSTATE reply")
+            if st[what] != want:
                 raise Refusal("no_confirm", f"device reports {what} {'on' if st[what] else 'off'}")
             return {"dmm_state": st}
         raise Refusal("bad_request", "dmmset func FUNC | hold 1|0|toggle | rel 1|0|toggle")
@@ -999,9 +1076,10 @@ class O2C23TDirect:
             return v if v in ("+", "-") else None
 
         async def state0():
-            if self.t["scopeState"]:
-                return self.t["scopeState"]
-            await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
+            # A panel change may have invalidated cached trigger fields.
+            line = await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
+            if not line or not self.t["scopeState"]:
+                raise Refusal("no_state", "no valid $SCOPESTATE (is the device in scope mode?)")
             return self.t["scopeState"]
 
         check = None
@@ -1015,8 +1093,6 @@ class O2C23TDirect:
             cmd = "SCOPE:AUTO"
         elif what == "single":
             st0 = await state0()
-            if not st0:
-                raise Refusal("no_state", "no $SCOPESTATE yet (is the device in scope mode?)")
             await self._send(f"SCOPE:TRIG:2,{st0['trigSrc']},{st0['trigEdge']},{st0['trigLevel']}")
             await asyncio.sleep(0.12)
             cmd = "SCOPE:RUN"
@@ -1030,7 +1106,7 @@ class O2C23TDirect:
             d = step(req.get("value"))
             if d:
                 cmd = prefix + d
-            elif target is None:
+            elif target is None or not math.isfinite(target) or target <= 0:
                 raise Refusal("range", f"{name}: give + or - for one step, or a value with its unit such as {eg} "
                                        "(there is no setting by index)")
             else:
@@ -1050,7 +1126,7 @@ class O2C23TDirect:
             sr = None if req.get("src") is None else _int_in(req["src"], 1, 2, "trigger source")
             e = None if req.get("edge") is None else _int_in(req["edge"], 0, 1, "edge (0 rising, 1 falling)")
             lv = None if req.get("level") is None else _int_in(req["level"], 0, 255, "trigger level (raw)")
-            base = await state0() or {"trigMode": 0, "trigSrc": 1, "trigEdge": 0, "trigLevel": 128}
+            base = await state0() if None in (m, sr, e, lv) else None
             m = base["trigMode"] if m is None else m
             sr = base["trigSrc"] if sr is None else sr
             e = base["trigEdge"] if e is None else e
@@ -1066,7 +1142,7 @@ class O2C23TDirect:
         if not line:
             raise Refusal("timeout", "no $SCOPESTATE reply within 2 s")
         st = self.t["scopeState"]
-        if check and (not st or not check(st)):
+        if not st or (check and not check(st)):
             raise Refusal("no_confirm", f"device state after {cmd}: {line}")
         if what in ("tb", "vdiv"):      # the label follows in the next $SCOPE line
             await self._wait_for(lambda l: l.startswith("$SCOPE,"), 1.0)
@@ -1122,7 +1198,8 @@ class O2C23TDirect:
                 if flipped:
                     raise Refusal("range", f"{name}: {asked} cannot be reached (now {cur})")
                 d, flipped = ("-" if d == "+" else "+"), True
-        await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
+        if not await self._query_state("SCOPE:STATE?", "$SCOPESTATE,") or not self.t["scopeState"]:
+            raise Refusal("no_confirm", "no valid $SCOPESTATE after stepping")
         return {"sent": sent, "steps": len(sent), "value": cur, "scope_state": self.t["scopeState"], "settings": self._scope_labels()}
 
     async def _gen(self, req):
@@ -1147,16 +1224,20 @@ class O2C23TDirect:
         elif a == "duty":
             cmd = f"GEN:DUTY:{int(js_round(_num_in(req.get('value'), 1, 99, 'duty (%)')))}"
         elif a == "sweep":
-            v = list(req.get("values") or []) + [None] * 4
-            cmd = (f"GEN:SWEEP:{int(js_round(_num_in(v[0], 0, 2, 'sweep mode')))},"
-                   f"{int(js_round(_num_in(v[1], 1, 9999, 'sweep ms')))},"
-                   f"{int(js_round(_num_in(v[2], 1, 2000000, 'start Hz')))},"
-                   f"{int(js_round(_num_in(v[3], 1, 2000000, 'stop Hz')))}")
+            v = req.get("values")
+            if not isinstance(v, (tuple, list)) or len(v) != 4:
+                raise Refusal("range", "sweep needs [mode, ms, start Hz, stop Hz]")
+            cmd = (f"GEN:SWEEP:{_int_in(v[0], 0, 2, 'sweep mode')},"
+                   f"{_int_in(v[1], 1, 9999, 'sweep ms')},"
+                   f"{_int_in(v[2], 1, 2000000, 'start Hz')},"
+                   f"{_int_in(v[3], 1, 2000000, 'stop Hz')}")
         elif a == "fm":
-            v = list(req.get("values") or []) + [None] * 3
-            cmd = (f"GEN:FM:{int(js_round(_num_in(v[0], 0, 1, 'fm mode')))},"
-                   f"{int(js_round(_num_in(v[1], 0, 2, 'fm wave')))},"
-                   f"{int(js_round(_num_in(v[2], 1, 10, 'fm Hz')))}")
+            v = req.get("values")
+            if not isinstance(v, (tuple, list)) or len(v) != 3:
+                raise Refusal("range", "FM needs [mode, wave, Hz]")
+            cmd = (f"GEN:FM:{_int_in(v[0], 0, 1, 'fm mode')},"
+                   f"{_int_in(v[1], 0, 2, 'fm wave')},"
+                   f"{_int_in(v[2], 1, 10, 'fm Hz')}")
         elif a == "offset":
             raise Refusal("unsupported", "the OpenScope firmware has no generator offset command")
         else:
@@ -1165,8 +1246,14 @@ class O2C23TDirect:
         if cmd:
             await self._send(cmd)
             await asyncio.sleep(0.15)
+        if a == "duty":
+            duty = await self._query_state("GEN:DUTY:?", "$DUTY,")
+            if not duty or self.t["duty"] != int(cmd.split(":")[-1]):
+                raise Refusal("no_confirm", "generator duty was not confirmed", {"sent": cmd, "readback": False})
         line = await self._query_state("GEN:?", "$GEN,")
-        return {"sent": cmd, "gen": self.t["gen"] if line else None, "readback": bool(line)}
+        if not line or not self.t["gen"]:
+            raise Refusal("no_confirm", "no valid $GEN reply within 2 s", {"sent": cmd, "readback": False})
+        return {"sent": cmd, "gen": self.t["gen"], "readback": True}
 
 
 def _write_text(p, data):
@@ -1177,13 +1264,10 @@ def _write_text(p, data):
 def _to_number(v):
     if isinstance(v, bool) or v is None:
         return None
-    if isinstance(v, (int, float)):
+    try:
         x = float(v)
-    else:
-        try:
-            x = float(str(v).strip())
-        except ValueError:
-            return None
+    except (ValueError, TypeError, OverflowError):
+        return None
     return x if math.isfinite(x) else None
 
 

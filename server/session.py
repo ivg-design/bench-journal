@@ -23,7 +23,7 @@ DMM_COLS = ["t_iso", "t_s", "function", "value", "unit", "range", "status", "ove
 
 
 def iso(ts=None):
-    return datetime.fromtimestamp(ts or time.time()).astimezone().isoformat(timespec="milliseconds")
+    return datetime.fromtimestamp(time.time() if ts is None else ts).astimezone().isoformat(timespec="milliseconds")
 
 
 def slug(name: str) -> str:
@@ -73,9 +73,13 @@ class Session:
         base = datetime.fromtimestamp(now).strftime("%Y-%m-%d_%H%M") + "_" + slug(name)
         folder = os.path.join(root, base)
         k = 2
-        while os.path.exists(folder):
-            folder = os.path.join(root, f"{base}-{k}")
-            k += 1
+        while True:
+            try:
+                os.mkdir(folder)
+                break
+            except FileExistsError:
+                folder = os.path.join(root, f"{base}-{k}")
+                k += 1
         s = cls(name, folder, now, meta)
         s.write_json()
         return s
@@ -113,22 +117,24 @@ class Session:
         os.replace(tmp, os.path.join(self.folder, "session.json"))
 
     def close(self):
-        self.stopped = time.time()
-        self.write_json()
-        for f in (self._dps[0], self._dmm[0], self._events):
-            try:
+        if self.stopped is None:
+            self.stopped = time.time()
+        try:
+            self.write_json()
+        finally:
+            for f in (self._dps[0], self._dmm[0], self._events):
                 f.close()
-            except Exception:  # noqa: BLE001
-                pass
 
 
-def list_sessions():
+def list_sessions(root=None):
+    root = root or SESSIONS_DIR
     out = []
-    if not os.path.isdir(SESSIONS_DIR):
+    if not os.path.isdir(root):
         return out
-    for d in sorted(os.listdir(SESSIONS_DIR), reverse=True):
-        p = os.path.join(SESSIONS_DIR, d, "session.json")
-        if os.path.isfile(p):
+    for d in sorted(os.listdir(root), reverse=True):
+        folder = os.path.join(root, d)
+        p = os.path.join(folder, "session.json")
+        if not os.path.islink(folder) and not os.path.islink(p) and os.path.isfile(p):
             try:
                 with open(p, encoding="utf-8") as f:
                     j = json.load(f)

@@ -14,8 +14,29 @@ BJ.emit = (type, d) => { (BJ.subs[type] || []).forEach((fn) => { try { fn(d); } 
 
 const H = { 'Content-Type': 'application/json', 'X-Bench-UI': '1' };
 BJ.api = async function (path, body, method = 'POST') {
-  const r = await fetch(path, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) });
+  let r;
+  try { r = await fetch(path, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch { return { ok: false, error: 'network', message: 'No response from Bench Journal. Check the connection and verify the current state.' }; }
   try { return await r.json(); } catch { return { ok: false, error: 'http_' + r.status, message: r.statusText }; }
+};
+// Both video recorders must finish every chunk, in order, before /rec/stop.
+BJ.queueRecordingChunks = function (mr, info, failure) {
+  mr.ondataavailable = ({ data }) => {
+    if (!data?.size || info.uploadFailed) return;
+    const seq = info.seq++;
+    info.chain = info.chain.then(async () => {
+      if (info.uploadFailed) return;
+      const response = await fetch(`/api/rec/chunk?rec=${info.rec}&seq=${seq}`, {
+        method: 'POST', headers: { 'X-Bench-UI': '1' }, body: data,
+      });
+      const chunk = await response.json();
+      if (!chunk.ok) throw new Error(chunk.message || chunk.error);
+    }).catch((error) => {
+      info.uploadFailed = true;
+      info.failure = failure(error);
+      if (mr.state !== 'inactive') mr.stop();
+    });
+  };
 };
 BJ.fmt = (v, d) => (v === null || v === undefined || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
 BJ.sig = (v, n = 4) => { if (v === null || v === undefined || !isFinite(v)) return '—'; const a = Math.abs(v); if (a === 0) return '0'; return a >= 1e5 || a < 1e-3 ? Number(v).toPrecision(n) : String(Number(Number(v).toPrecision(n))); };
@@ -31,7 +52,7 @@ BJ.copy = async (text, btn) => {
   if (btn) { btn.classList.add('done'); const o = btn.textContent; btn.textContent = 'copied'; setTimeout(() => { btn.classList.remove('done'); btn.textContent = o; }, 1100); }
 };
 BJ.fileUrl = (path) => {
-  const s = BJ.S.session; if (!s || !path || !path.startsWith(s.folder)) return null;
+  const s = BJ.S.session; if (!s || !path || !path.startsWith(s.folder + '/')) return null;
   return `/files/${encodeURIComponent(s.id)}/${path.slice(s.folder.length + 1).split('/').map(encodeURIComponent).join('/')}`;
 };
 BJ.ask = (title, value = '') => new Promise((res) => {
@@ -46,16 +67,28 @@ BJ.send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 function connectWS() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onopen = () => { wsBackoff = 400; $('linkState').className = 'link-state ok'; $('linkState').title = 'server: live'; BJ.emit('open'); };
-  ws.onclose = () => { $('linkState').className = 'link-state'; $('linkState').title = 'server offline — retrying'; setTimeout(connectWS, wsBackoff); wsBackoff = Math.min(5000, wsBackoff * 2); };
+  ws.onclose = () => {
+    $('linkState').className = 'link-state'; $('linkState').title = 'server offline — retrying';
+    BJ.emit('disconnect');
+    setTimeout(connectWS, wsBackoff); wsBackoff = Math.min(5000, wsBackoff * 2);
+  };
   ws.onmessage = (m) => { let d; try { d = JSON.parse(m.data); } catch { return; } BJ.emit(d.type, d); };
 }
 BJ.connect = connectWS;
 
+BJ.on('disconnect', () => {
+  BJ.S.o2Control = false;
+  $('o2Ctl').checked = false; $('o2Ctl').disabled = true;
+  const offline = { connected: false, error: 'offline', message: 'Waiting for the server' };
+  BJ.emit('dps', { dps: offline }); BJ.emit('o2', { o2: offline });
+});
 BJ.on('state', (d) => {
   BJ.S.o2Control = d.o2_control; BJ.S.link = d.link || {}; BJ.S.followAgent = !!d.follow_agent;
+  $('o2Ctl').disabled = false; BJ.S.recording = d.recording || [];
   BJ.S.popouts = d.popouts || []; BJ.S.frame = d.frame || {}; BJ.S.userName = d.user_name || 'user';
-  BJ.emit('dps', { dps: d.dps }); BJ.emit('o2', { o2: d.o2 });
-  setSession(d.session);
+  // A state broadcast replays the last polls. Only the poll messages add samples.
+  BJ.emit('dps', { dps: d.dps, replay: true }); BJ.emit('o2', { o2: d.o2, replay: true });
+  setSession(d.session, !!d.history);
 });
 
 // ------------------------------------------------------------------ layout: All / Focus
@@ -69,9 +102,15 @@ BJ.setView = function (v, opts = {}) {
   document.body.classList.toggle('mode-focus', !!focus);
   document.body.classList.toggle('mode-comp', comp);
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('focused', p.dataset.panel === focus));
-  document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.view === (comp ? 'comp' : focus || 'all')));
-  document.querySelectorAll('#rail .tile').forEach((t) => t.classList.toggle('cur', t.dataset.tile === focus));
   BJ.view.mode = comp ? 'comp' : focus || 'all';
+  document.querySelectorAll('#views button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.view === BJ.view.mode);
+    b.setAttribute('aria-pressed', b.dataset.view === BJ.view.mode);
+  });
+  document.querySelectorAll('#rail .tile').forEach((t) => {
+    t.classList.toggle('cur', t.dataset.tile === focus);
+    t.setAttribute('aria-pressed', t.dataset.tile === BJ.view.mode);
+  });
   if (!BJ.solo) localStorage.setItem(VIEW_KEY, JSON.stringify(BJ.view));
   BJ.emit('layout', { focus, comp });
   if (opts.by) BJ.toast(`${opts.by} switched to ${comp ? 'the composite view' : focus === 'cam' ? 'the microscope' : focus || 'all'}`);
@@ -84,10 +123,15 @@ BJ.on('focus', (d) => { if (!BJ.solo) BJ.setView(d.panel, { by: d.by }); });
 // drawer
 BJ.setDrawer = function (open, tab) {
   $('drawer').hidden = !open;
-  if (tab) document.querySelectorAll('[data-dtab]').forEach((b) => b.classList.toggle('on', b.dataset.dtab === tab));
-  const cur = document.querySelector('[data-dtab].on').dataset.dtab;
+  $('drawerBtn').setAttribute('aria-expanded', open);
+  const cur = ['tl', 'ck', 'sy'].includes(tab) ? tab : document.querySelector('[data-dtab].on').dataset.dtab;
+  document.querySelectorAll('[data-dtab]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.dtab === cur);
+    b.setAttribute('aria-pressed', b.dataset.dtab === cur);
+  });
   $('dTl').hidden = cur !== 'tl'; $('dCk').hidden = cur !== 'ck'; $('dSy').hidden = cur !== 'sy';
   BJ.view.drawer = open; BJ.view.dtab = cur;
+  BJ.emit('drawer', { open, tab: cur });
   if (!BJ.solo) localStorage.setItem(VIEW_KEY, JSON.stringify(BJ.view));
 };
 $('drawerBtn').onclick = () => BJ.setDrawer($('drawer').hidden);
@@ -135,8 +179,8 @@ BJ.popped = (panel) => !BJ.solo && (BJ.S.popouts || []).includes(panel);
 
 // ------------------------------------------------------------------ session bar
 let sessTimer;
-async function setSession(sess) {
-  const prevId = BJ.S.session && BJ.S.session.id;
+function setSession(sess, resync) {
+  const prevFolder = BJ.S.session?.folder;
   BJ.S.session = sess;
   const running = !!sess;
   $('sessDot').className = 'dot' + (running ? ' live' : '');
@@ -151,13 +195,16 @@ async function setSession(sess) {
     $('sessInfo').title = BJ.S.session.folder + ' (click to copy)';
   };
   paint(); if (running) sessTimer = setInterval(paint, 1000);
-  if ((sess && sess.id) !== prevId) BJ.emit('session', { session: sess, changed: true });
+  const changed = sess?.folder !== prevFolder;
+  if (changed || resync) BJ.emit('session', { session: sess, changed });
 }
 $('sessInfo').onclick = async () => { if (BJ.S.session) { await BJ.copy(BJ.S.session.folder); BJ.toast('Session folder path copied'); } };
 $('sessBtn').onclick = async () => {
   if (BJ.S.session) {
-    if (BJ.cam && BJ.cam.recording()) { BJ.toast('Stop the recording first', true); return; }
-    const r = await BJ.api('/api/session/stop', {}); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); else BJ.toast(`Session saved: ${r.session.folder}`);
+    if (BJ.cam?.recording() || BJ.comp?.recording()) { BJ.toast('Stop the recording first', true); return; }
+    const force = !!BJ.S.recording?.length;
+    if (force && !confirm('A recording is still open in another window or was interrupted. Force the session to stop? Unsaved video chunks will be lost.')) return;
+    const r = await BJ.api('/api/session/stop', { force }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); else BJ.toast(`Session saved: ${r.session.folder}`);
   } else {
     const name = $('sessName').value.trim(); if (!name) { $('sessName').focus(); BJ.toast('Name the session first', true); return; }
     const r = await BJ.api('/api/session/start', { name }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true);
@@ -176,6 +223,7 @@ BJ.renderLink = function (kind, d, el) {
   const lk = (d && d.link) || BJ.S.link[kind] || {};
   const name = kind === 'dps' ? 'DPS-150' : '2C23T';
   const app = kind === 'dps' ? 'DPS-150 Control' : 'Open2C23T';
+  if (d?.error === 'offline') { el.textContent = d.message; el.className = 'linkbar'; return; }
   if (d && d.connected) { el.innerHTML = ''; el.className = 'linkbar'; return; }
   let html;
   if (lk.mode === 'bridge') {
@@ -209,5 +257,6 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
   const b = e.target.closest('input[data-lk=auto]'); if (!b) return;
   const kind = b.closest('#pDps') ? 'dps' : 'o2';
-  await BJ.api(`/api/${kind}/link/settings`, { auto_connect: b.checked });
+  const r = await BJ.api(`/api/${kind}/link/settings`, { auto_connect: b.checked });
+  if (!r.ok) { b.checked = !b.checked; BJ.toast(`${r.error}: ${r.message}`, true); }
 });

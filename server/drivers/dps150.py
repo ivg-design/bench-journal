@@ -37,6 +37,8 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
+from guards import check_device, check_on_readback, check_preset, check_protect, check_setpoints
+
 USB_VID = 0x2E3C
 USB_PID = 0x5740
 USB_ID = "2E3C:5740"
@@ -63,14 +65,6 @@ R_VMAX, R_IMAX = 0xE2, 0xE3
 R_DUMP = 0xFF
 
 PROTECTION_NAMES = ("OK", "OVP", "OCP", "OPP", "OTP", "LVP", "REP")
-
-# guards (codes and messages as the server's guards.py and the app bridge)
-GUARD_V = 20.0
-GUARD_I = 5.1
-HW_V = 30.0
-HW_I = 5.1
-PROT_HI = {"ovp": 32.0, "ocp": 5.5, "opp": 160.0, "otp": 100.0, "lvp": 30.0}
-DEVICE_RANGE = {"brightness": (1, 10), "volume": (0, 10)}
 
 CONFIRM_EVERY_S = 0.5
 CONFIRM_TIMEOUT_S = 4.0
@@ -174,13 +168,17 @@ def protection_name(code):
 
 def parse_dump(data: bytes) -> dict:
     """The 139-byte full state dump (GET FF), offsets as in docs/PROTOCOLS.md."""
-    if len(data) < DUMP_LEN:
+    if len(data) != DUMP_LEN:
         raise ValueError(f"dump is {len(data)} bytes, expected {DUMP_LEN}")
+    if data[107] not in (0, 1):
+        raise ValueError("invalid output state in DPS-150 dump")
     presets = []
     for n in range(6):
         presets.append({"n": n + 1, "v": r4(_f32(data, 28 + 8 * n)), "i": r4(_f32(data, 32 + 8 * n))})
     return {
         "vin": r4(_f32(data, 0)), "vset": r4(_f32(data, 4)), "iset": r4(_f32(data, 8)),
+        # Check the original values before rounding them for the public reply.
+        "_vset": _f32(data, 4), "_iset": _f32(data, 8),
         "vout": r4(_f32(data, 12)), "iout": r4(_f32(data, 16)), "pout": r4(_f32(data, 20)),
         "temp": r4(_f32(data, 24)), "presets": presets,
         "ovp": r4(_f32(data, 76)), "ocp": r4(_f32(data, 80)), "opp": r4(_f32(data, 84)),
@@ -192,60 +190,6 @@ def parse_dump(data: bytes) -> dict:
         "limits": {k: r4(_f32(data, 119 + 4 * j)) for j, k in enumerate(("ovp", "ocp", "opp", "otp", "lvp"))},
     }
 
-
-# ---------------------------------------------------------------- guards (pure)
-
-def _num(x):
-    if isinstance(x, bool):
-        return None
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return None
-
-
-def check_setpoints(v=None, i=None):
-    """None when allowed, else (code, message). There is no override for either guard."""
-    if v is not None:
-        x = _num(v)
-        if x is None or not math.isfinite(x) or x < 0:
-            return ("range", "V must be ≥ 0")
-        if x > GUARD_V + 1e-9:
-            return ("guard_v", f"V {x:.3f} > {GUARD_V:.1f} V: always refused")
-        if x > HW_V + 1e-9:
-            return ("limit", f"V {x:.3f} is above the DPS-150's range (0-{HW_V:g} V)")
-    if i is not None:
-        x = _num(i)
-        if x is None or not math.isfinite(x) or x < 0:
-            return ("range", "I must be ≥ 0")
-        if x > GUARD_I + 1e-9:
-            return ("guard_i", f"I {x:.3f} > {GUARD_I:.1f} A refused")
-        if x > HW_I + 1e-9:
-            return ("limit", f"I {x:.3f} is above the DPS-150's range (0-{HW_I:g} A)")
-    return None
-
-
-def check_protect(which, value):
-    which = str(which or "").lower()
-    if which not in PROT_HI:
-        return ("bad_request", "protect needs which = ovp|ocp|opp|otp|lvp")
-    x = _num(value)
-    if x is None or not math.isfinite(x):
-        return ("bad_request", f"{which} is not a number")
-    hi = PROT_HI[which]
-    if not (0 < x <= hi):
-        return ("range", f"{which} must be in (0, {hi}]")
-    return None
-
-
-def check_device(what, value):
-    x = _num(value)
-    if x is None or not math.isfinite(x) or x != int(x):
-        return ("bad_request", f"{what} needs an integer value")
-    lo, hi = DEVICE_RANGE[what]
-    if not lo <= x <= hi:
-        return ("range", f"{what} must be in {lo}...{hi}")
-    return None
 
 
 # ---------------------------------------------------------------- port selection (never opens a port)
@@ -378,12 +322,16 @@ class DPS150Direct:
         self._last_write = 0.0
         self._loop = None
         self._queue = None        # asyncio.Lock: commands one at a time (off bypasses it)
+        self._off_epoch = 0       # a later OFF cancels even an ON still waiting for the queue
+        self._off_pending = 0
+        self._off_idle = None
+        self._get_lock = None
         self._conn_lock = None
         self._sess_lock = None
         self._sess_users = 0
         self._sess_open = False
         self._persist = False     # panel_free False: one session user held for the whole connection
-        self._waiters = {}        # reg -> set(futures)
+        self._pending_get = None  # (register, send time, future), one outstanding request
         self._last_output = None
         self._last_prot = None
         self._expect_out = None   # (bool, deadline) after our own on/off
@@ -396,18 +344,18 @@ class DPS150Direct:
 
     async def connect(self, port: str | None = None) -> dict:
         self._bind_loop()
-        async with self._conn_lock:
+        async with self._conn_lock, self._queue:
             if self._connected():
                 if port is not None and port != self._port:
                     return self._err("connect", "busy", f"already connected to {self._port}; release it first")
                 try:
-                    async with self._queue:
-                        async with self._session():
-                            st = await self._status()
+                    async with self._session():
+                        st = await self._status()
                 except Refusal as e:
                     return self._err("connect", e.code, str(e), e.extra)
                 return {"ok": True, "cmd": "connect", "status": st}
 
+            await self._off_idle.wait()
             if port is None:
                 kind, val = pick_dps150_port(await asyncio.to_thread(list_serial_ports))
                 if kind == "none":
@@ -444,6 +392,7 @@ class DPS150Direct:
                 return self._err("connect", "open_failed", f"cannot open {p}: {e}", {"port": p})
 
             self._ser, self._port, self._usb_id, self._emulator = ser, p, usb_id, emulator
+            self.live.clear()
             self._stop.clear()
             self._sess_users, self._sess_open, self._persist = 0, False, False
             self._last_output = self._last_prot = self._expect_out = None
@@ -451,21 +400,23 @@ class DPS150Direct:
             self._reader = threading.Thread(target=self._read_loop, args=(ser,), name="dps150-reader", daemon=True)
             self._reader.start()
             try:
-                async with self._queue:
-                    async with self._session():
-                        await self._write(BAUD_115200)
-                        for reg, key in ((R_MODEL, "model"), (R_HW, "hw"), (R_FW, "fw")):
-                            data = await self._get(reg, INFO_WAIT_S)
-                            if data is None:
-                                if key == "model":
-                                    raise Refusal("timeout", f"no reply from the DPS-150 on {p} "
-                                                             "(is it switched on, and is this its data port?)")
-                                continue
-                            self._ident[key] = data.split(b"\x00")[0].decode("ascii", "replace").strip()
-                        st = await self._status()
-                    if not self.panel_free:
-                        self._persist = True
-                        await self._sess_enter()
+                async with self._session():
+                    await self._write(BAUD_115200)
+                    for reg, key in ((R_MODEL, "model"), (R_HW, "hw"), (R_FW, "fw")):
+                        data = await self._get(reg, INFO_WAIT_S)
+                        if data is None:
+                            if key == "model":
+                                raise Refusal("timeout", f"no reply from the DPS-150 on {p} "
+                                                         "(is it switched on, and is this its data port?)")
+                            continue
+                        self._ident[key] = data.split(b"\x00")[0].decode("ascii", "replace").strip()
+                    st = await self._status()
+                if not self.panel_free:
+                    self._persist = True
+                    await self._sess_enter()
+            except asyncio.CancelledError:
+                await asyncio.to_thread(self._close)
+                raise
             except Refusal as e:
                 await asyncio.to_thread(self._close)
                 return self._err("connect", e.code, str(e), e.extra)
@@ -477,7 +428,9 @@ class DPS150Direct:
 
     async def release(self) -> dict:
         self._bind_loop()
-        async with self._conn_lock:
+        async with self._conn_lock, self._queue:
+            await self._off_idle.wait()
+            self._off_epoch += 1
             port = self._port
             if self._connected() and self._sess_open:
                 try:
@@ -507,6 +460,7 @@ class DPS150Direct:
         self._bind_loop()
         if not isinstance(req, dict):
             return self._err(None, "bad_request", "expected one JSON object")
+        req = req.copy()  # never use mutable caller data after the precheck
         cmd = str(req.get("cmd") or "")
         if cmd not in CMDS:
             return self._err(cmd, "bad_request", f"unknown command {cmd!r}")
@@ -515,13 +469,26 @@ class DPS150Direct:
                 r = {"app": "bench-journal", "driver": "dps150-direct", **self.info()}
             elif cmd == "off":
                 self._require_connected()
-                r = await self._off()            # never queued behind another command
+                self._off_epoch += 1
+                self._off_pending += 1
+                self._off_idle.clear()
+                try:
+                    r = await self._off()        # never queued behind another command
+                finally:
+                    self._off_pending -= 1
+                    if not self._off_pending:
+                        self._off_idle.set()
             else:
                 self._precheck(cmd, req)         # refuse bad arguments before touching the device
                 self._require_connected()
+                ser, epoch = self._ser, self._off_epoch
+                if cmd == "on" and self._off_pending:
+                    raise Refusal("superseded", "OFF is in progress")
                 async with self._queue:
                     self._require_connected()
-                    r = await self._run(cmd, req)
+                    if self._ser is not ser:
+                        raise Refusal("not_connected", "the DPS-150 connection changed")
+                    r = await self._run(cmd, req, epoch)
             return {"ok": True, "cmd": cmd, **r}
         except Refusal as e:
             return self._err(cmd, e.code, str(e), e.extra)
@@ -541,18 +508,7 @@ class DPS150Direct:
         elif cmd == "protect":
             g = check_protect(req.get("which"), req.get("value"))
         elif cmd == "preset_save":
-            try:
-                n = req.get("n")
-                if isinstance(n, bool) or float(n) != int(float(n)):
-                    raise ValueError
-                n = int(float(n))
-            except (TypeError, ValueError):
-                n = None
-            if n is None or not 1 <= n <= 6:
-                raise Refusal("bad_request", "preset_save needs n = 1..6")
-            if req.get("v") is None or req.get("i") is None:
-                raise Refusal("bad_request", "preset_save needs v and i")
-            g = check_setpoints(req.get("v"), req.get("i"))
+            g = check_preset(req.get("n"), req.get("v"), req.get("i"))
         elif cmd == "metering":
             if not isinstance(req.get("on"), bool):
                 raise Refusal("bad_request", "metering needs on = true|false")
@@ -561,7 +517,7 @@ class DPS150Direct:
         if g:
             raise Refusal(*g)
 
-    async def _run(self, cmd, req):
+    async def _run(self, cmd, req, epoch):
         if cmd == "status":
             async with self._session():
                 return {"status": await self._status()}
@@ -582,19 +538,7 @@ class DPS150Direct:
             return {"vset": d["vset"], "iset": d["iset"], "output": "RUN" if d["output_on"] else "STOP"}
 
         if cmd == "on":
-            async with self._session():
-                d = await self._fresh_dump()
-                g = check_setpoints(d["vset"], d["iset"])
-                if g:
-                    raise Refusal(*g)
-                p = protection_name(d["protection_code"])
-                if p != "OK":
-                    raise Refusal("protection", f"device reports protection {p}")
-                self._expect_out = (True, time.monotonic() + EXPECT_OUTPUT_S)
-                await self._write(set_u8_frame(R_OUTPUT, 1))
-                d = await self._confirm([("output", True, "output_on", None)], stop_on_protection=True)
-            return {"vset": d["vset"], "iset": d["iset"], "output": "RUN",
-                    "readback": "fresh device dump, same request"}
+            return await self._on(req, epoch)
 
         if cmd in ("ovp", "ocp", "protect"):
             which = cmd if cmd in ("ovp", "ocp") else str(req.get("which")).lower()
@@ -632,6 +576,57 @@ class DPS150Direct:
 
         raise Refusal("bad_request", f"unknown command {cmd!r}")
 
+    def _check_on_pending(self, epoch, deadline=None):
+        if epoch != self._off_epoch:
+            raise Refusal("superseded", "ON cancelled by OFF or release")
+        if deadline is not None and (not math.isfinite(deadline) or time.monotonic() >= deadline):
+            raise Refusal("no_confirmation", "ON confirmation expired")
+
+    @staticmethod
+    def _check_on_dump(d):
+        g = check_on_readback({"vset": d["_vset"], "iset": d["_iset"],
+                               "protection": protection_name(d["protection_code"])})
+        if g:
+            raise Refusal(*g)
+
+    async def _on(self, req, epoch):
+        deadline = req.get("expected_until")
+        self._check_on_pending(epoch, deadline)
+        async with self._session():
+            before = await self._fresh_dump()
+            self._check_on_dump(before)
+            # The panel is locked by this session until the final read-back.
+            # A prior server status check alone leaves a gap for knob changes.
+            if any(req[k] != value for k, value in (("expected_vset", before["vset"]),
+                                                     ("expected_iset", before["iset"]),
+                                                     ("expected_port", self._port)) if k in req):
+                raise Refusal("changed", "setpoints or port changed since ON was confirmed")
+            self._check_on_pending(epoch, deadline)
+            self._expect_out = (True, time.monotonic() + EXPECT_OUTPUT_S)
+            try:
+                # Repeat the check under the writer lock after the inter-frame delay.
+                await self._write(set_u8_frame(R_OUTPUT, 1), lambda: self._check_on_pending(epoch, deadline))
+                d = await self._confirm([("output", True, "output_on", None)], on_epoch=epoch)
+                if (d["_vset"], d["_iset"]) != (before["_vset"], before["_iset"]):
+                    raise Refusal("readback_differs", "setpoints changed during ON")
+            except (Refusal, asyncio.CancelledError) as err:
+                # A lost reply does not mean the output stayed off. Try to de-energize
+                # it even if the caller timed out, and report an unconfirmed OFF.
+                if epoch == self._off_epoch and not (isinstance(err, Refusal) and err.code == "no_confirmation"):
+                    try:
+                        await self._off()
+                    except Refusal as off:
+                        if isinstance(err, Refusal):
+                            raise Refusal(err.code, f"{err}; OFF could not be confirmed: {off}",
+                                          {"off": False, "output": "unknown"}) from err
+                    else:
+                        if isinstance(err, Refusal):
+                            err.extra.update(off=True, output="STOP")
+                raise
+        self._check_on_pending(epoch)
+        return {"vset": d["vset"], "iset": d["iset"], "output": "RUN",
+                "readback": "fresh device dump, same request"}
+
     async def _off(self):
         async with self._session():
             self._expect_out = (False, time.monotonic() + EXPECT_OUTPUT_S)
@@ -641,15 +636,30 @@ class DPS150Direct:
 
     # ---- reading the device
     async def _get(self, reg, timeout):
-        fut = self._expect(reg)
-        await self._write(get_frame(reg))
-        return await self._await(fut, reg, timeout)
+        # Replies carry no request ID. Allow only one outstanding GET, including
+        # OFF confirmation, so a previous status reply cannot confirm a new write.
+        async with self._get_lock:
+            fut = self._loop.create_future()
+
+            def arm():
+                # Run under the writer lock after the mandatory frame gap.
+                self._pending_get = (reg, time.monotonic(), fut)
+
+            try:
+                await self._write(get_frame(reg), arm)
+                return await asyncio.wait_for(fut, timeout)
+            except asyncio.TimeoutError:
+                return None
+            finally:
+                self._pending_get = None
+                if not fut.done():
+                    fut.cancel()
 
     async def _fresh_dump(self, tries=2, wait=STATUS_WAIT_S):
         """GET FF and use the first dump received after the request."""
         for _ in range(tries):
             data = await self._get(R_DUMP, wait)
-            if data is not None and len(data) >= DUMP_LEN:
+            if data is not None:
                 return parse_dump(data)
         raise Refusal("timeout", f"no state dump from the DPS-150 within {tries * wait:.1f} s")
 
@@ -671,7 +681,7 @@ class DPS150Direct:
             "is_dps150_usb_id": (self._usb_id == USB_ID) if self._usb_id else None, "charging": False,
         }
 
-    async def _confirm(self, checks, stop_on_protection=False):
+    async def _confirm(self, checks, on_epoch=None):
         """Re-request the dump every 0.5 s until every check holds (4 s timeout).
         checks: [(label, expected, key-or-getter, unit)]"""
         start = time.monotonic()
@@ -682,15 +692,14 @@ class DPS150Direct:
             if remaining <= 0:
                 break
             data = await self._get(R_DUMP, min(CONFIRM_EVERY_S, remaining))
-            if data is not None and len(data) >= DUMP_LEN:
+            if on_epoch is not None:
+                self._check_on_pending(on_epoch)
+            if data is not None:
                 last = parse_dump(data)
+                if on_epoch is not None:
+                    self._check_on_dump(last)
                 if all(_matches(_val(last, key), exp) for _, exp, key, _ in checks):
                     return last
-                p = protection_name(last["protection_code"])
-                if stop_on_protection and p != "OK":
-                    raise Refusal("protection", f"device reports protection {p}",
-                                  {"vset": last["vset"], "iset": last["iset"], "output": "STOP"
-                                   if not last["output_on"] else "RUN"})
             pause = CONFIRM_EVERY_S - (time.monotonic() - t0)
             if pause > 0 and time.monotonic() - start + pause < CONFIRM_TIMEOUT_S:
                 await asyncio.sleep(pause)
@@ -715,10 +724,15 @@ class DPS150Direct:
 
     async def _sess_enter(self):
         async with self._sess_lock:
-            self._sess_users += 1
             if not self._sess_open:
-                await self._write(SESSION_OPEN)
+                try:
+                    await self._write(SESSION_OPEN)
+                except asyncio.CancelledError:
+                    if self._connected():
+                        await self._write(SESSION_CLOSE)
+                    raise
                 self._sess_open = True
+            self._sess_users += 1
 
     async def _sess_exit(self):
         async with self._sess_lock:
@@ -781,7 +795,7 @@ class DPS150Direct:
         if not self._connected():
             raise Refusal("not_connected", "DPS-150 not connected (direct driver); connect it first")
 
-    def _write_blocking(self, frame):
+    def _write_blocking(self, frame, before_write=None):
         with self._wlock:
             ser = self._ser
             if ser is None or not ser.is_open or self._stop.is_set():
@@ -789,6 +803,8 @@ class DPS150Direct:
             gap = FRAME_GAP_S - (time.monotonic() - self._last_write)
             if gap > 0:
                 time.sleep(gap)
+            if before_write:
+                before_write()
             try:
                 ser.write(frame)
                 ser.flush()
@@ -798,8 +814,15 @@ class DPS150Direct:
             finally:
                 self._last_write = time.monotonic()
 
-    async def _write(self, frame):
-        await asyncio.to_thread(self._write_blocking, frame)
+    async def _write(self, frame, before_write=None):
+        # Cancelling a to_thread await does not stop a running worker. Finish its
+        # write before unlocking the session or sending a compensating OFF.
+        task = asyncio.create_task(asyncio.to_thread(self._write_blocking, frame, before_write))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
 
     def _read_loop(self, ser):
         parser = FrameParser(HDR_DEV)
@@ -811,9 +834,10 @@ class DPS150Direct:
                 return
             if not data:
                 continue
+            received_at = time.monotonic()
             for cmd, reg, payload in parser.feed(data):
                 if cmd == CMD_GET:
-                    self._call_loop(self._on_frame, reg, payload)
+                    self._call_loop(self._on_frame, reg, payload, received_at)
 
     def _lost(self, ser, err):
         if self._stop.is_set() or self._ser is not ser:
@@ -828,9 +852,9 @@ class DPS150Direct:
                                      "message": f"DPS-150 I/O error on {port}: {type(err).__name__}: {err}"})
 
     # ---- frames on the loop
-    def _on_frame(self, reg, data):
+    def _on_frame(self, reg, data, received_at):
         try:
-            if reg == R_DUMP and len(data) >= DUMP_LEN:
+            if reg == R_DUMP:
                 d = parse_dump(data)
                 self._observe(protection=d["protection_code"], output=d["output_on"], d=d)
             elif reg == R_OUTPUT and len(data) >= 1:
@@ -845,10 +869,12 @@ class DPS150Direct:
             elif reg in (R_VIN, R_TEMP, R_VMAX, R_IMAX, R_AH, R_WH) and len(data) >= 4:
                 key = {R_VIN: "vin", R_TEMP: "temp", R_VMAX: "vmax", R_IMAX: "imax", R_AH: "ah", R_WH: "wh"}[reg]
                 self.live[key] = r4(_f32(data, 0))
-        except Exception:  # noqa: BLE001
-            pass
-        for fut in self._waiters.pop(reg, ()):
-            if not fut.done():
+        except (ValueError, struct.error):
+            return  # a malformed dump must never be used as an OFF confirmation
+        pending = self._pending_get
+        if pending is not None:
+            expected_reg, sent_at, fut = pending
+            if reg == expected_reg and received_at >= sent_at and not fut.done():
                 fut.set_result(bytes(data))
 
     def _observe(self, protection=None, output=None, d=None):
@@ -876,23 +902,6 @@ class DPS150Direct:
                                 "message": "output switched " + ("on" if output else "off") +
                                            " without Bench Journal asking"})
 
-    def _expect(self, reg):
-        fut = self._loop.create_future()
-        self._waiters.setdefault(reg, set()).add(fut)
-        return fut
-
-    async def _await(self, fut, reg, timeout):
-        try:
-            return await asyncio.wait_for(asyncio.shield(fut), timeout)
-        except asyncio.TimeoutError:
-            return None
-        finally:
-            s = self._waiters.get(reg)
-            if s is not None:
-                s.discard(fut)
-            if not fut.done():
-                fut.cancel()
-
     def _call_loop(self, fn, *args):
         loop = self._loop
         if loop is None or loop.is_closed():
@@ -918,9 +927,12 @@ class DPS150Direct:
         if self._loop is not loop:
             self._loop = loop
             self._queue = asyncio.Lock()
+            self._off_idle = asyncio.Event()
+            self._off_idle.set()
+            self._get_lock = asyncio.Lock()
             self._conn_lock = asyncio.Lock()
             self._sess_lock = asyncio.Lock()
-            self._waiters = {}
+            self._pending_get = None
 
     @staticmethod
     def _err(cmd, code, message, extra=None):

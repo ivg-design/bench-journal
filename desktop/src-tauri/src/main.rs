@@ -23,8 +23,8 @@ fn server_up() -> bool {
     if s.write_all(b"GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nConnection: close\r\n\r\n").is_err() {
         return false;
     }
-    let mut buf = [0u8; 32];
-    matches!(s.read(&mut buf), Ok(n) if n >= 12 && buf[..n].starts_with(b"HTTP/1.1 200"))
+    let mut buf = [0u8; 13];
+    s.read_exact(&mut buf).is_ok() && &buf == b"HTTP/1.1 200 "
 }
 
 fn kick_agent() -> String {
@@ -48,6 +48,7 @@ fn popout(app: tauri::AppHandle, panel: String) -> Result<(), String> {
     }
     let label = format!("solo-{panel}");
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         let _ = w.show();
         return w.set_focus().map_err(|e| e.to_string());
     }
@@ -55,6 +56,8 @@ fn popout(app: tauri::AppHandle, panel: String) -> Result<(), String> {
     let url = format!("{SERVER}/?shell=tauri&solo={panel}");
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url.parse().unwrap()))
         .title(title)
+        // Keep capture and server requests responsive when another window covers this one (macOS 14+).
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .inner_size(1100.0, 760.0)
         .min_inner_size(640.0, 480.0)
         .background_color(tauri::window::Color(13, 15, 18, 255))
@@ -72,20 +75,27 @@ fn close_popout(app: tauri::AppHandle, panel: String) -> Result<(), String> {
     }
 }
 
+fn app_home() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("missing home folder")?;
+    std::path::PathBuf::from(home).canonicalize().map_err(|e| e.to_string())
+}
+
 /// Snapshot of this window's web view as PNG (WKWebView takeSnapshot: no Screen Recording permission needed).
 /// Only .png paths under the home folder.
 #[tauri::command]
 async fn snapshot(window: tauri::WebviewWindow, path: String) -> Result<serde_json::Value, String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let p = std::path::PathBuf::from(&path);
-    if !path.ends_with(".png") || !p.is_absolute() || !path.starts_with(&home) || path.contains("/../") {
+    let home = app_home()?;
+    let p = std::path::Path::new(&path);
+    let parent = p.parent().and_then(|dir| dir.canonicalize().ok())
+        .filter(|dir| dir.starts_with(&home));
+    if !path.ends_with(".png") || !p.is_absolute() || parent.is_none() || p.is_symlink() {
         return Err("snapshot path must be an absolute .png path under the home folder".into());
     }
+    let out = parent.unwrap().join(p.file_name().ok_or("missing filename")?);
     #[cfg(target_os = "macos")]
     {
         use std::sync::mpsc;
         let (tx, rx) = mpsc::channel::<Result<(usize, usize), String>>();
-        let out = path.clone();
         window
             .with_webview(move |wv| unsafe {
                 let wk: &objc2_web_kit::WKWebView = &*(wv.inner() as *const objc2_web_kit::WKWebView);
@@ -101,7 +111,13 @@ async fn snapshot(window: tauri::WebviewWindow, path: String) -> Result<serde_js
                         let png = rep
                             .representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &props)
                             .ok_or("PNG encoding failed")?;
-                        std::fs::write(&out, png.to_vec()).map_err(|e| e.to_string())?;
+                        // Replace the destination atomically without following a link or truncating an old PNG.
+                        let tmp = out.with_extension(format!("png.{}.tmp", std::process::id()));
+                        let mut file = std::fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+                        if let Err(e) = file.write_all(&png.to_vec()).and_then(|_| std::fs::rename(&tmp, &out)) {
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(e.to_string());
+                        }
                         Ok((rep.pixelsWide() as usize, rep.pixelsHigh() as usize))
                     })();
                     let _ = tx.send(res);
@@ -125,12 +141,20 @@ fn main() {
                 thread::sleep(Duration::from_millis(300));
                 let t0 = Instant::now();
                 let mut kicked = false;
-                loop {
+                while main.app_handle().get_webview_window("main").is_some() {
                     if server_up() {
                         // BJ_EXTRA_QUERY (tests only), e.g. "&autocam=1"
                         let extra = std::env::var("BJ_EXTRA_QUERY").unwrap_or_default();
-                        let _ = main.navigate(format!("{SERVER}/?shell=tauri{extra}").parse().unwrap());
-                        return;
+                        let mut url: tauri::Url = format!("{SERVER}/?shell=tauri").parse().unwrap();
+                        if let Some(query) = extra.strip_prefix('&') {
+                            url.set_query(Some(&format!("shell=tauri&{query}")));
+                        }
+                        match main.navigate(url) {
+                            Ok(()) => return,
+                            Err(e) => set_status(&main, &format!("Could not open the server: {e}")),
+                        }
+                        thread::sleep(Duration::from_secs(1));
+                        continue;
                     }
                     let waited = t0.elapsed().as_secs();
                     if !kicked {
@@ -138,7 +162,7 @@ fn main() {
                         let msg = kick_agent();
                         set_status(&main, &format!("The server on 127.0.0.1:8787 is not answering.\n{msg}…"));
                     } else {
-                        set_status(&main, &format!("Waiting for the server… {waited} s\nLog: ~/Library/Logs/bench-journal.log\nInstall: tools/bench-journal/scripts/install.sh"));
+                        set_status(&main, &format!("Waiting for the server… {waited} s\nLog: ~/Library/Logs/bench-journal.log\nRun scripts/install.sh from the Bench Journal folder."));
                     }
                     thread::sleep(Duration::from_millis(1000));
                 }

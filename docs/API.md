@@ -4,9 +4,11 @@ The server listens on **127.0.0.1:8787** only (`BJ_PORT` changes it). JSON in, J
 ([CLI.md](CLI.md)) wraps all of this; use the API directly when you need something the CLI doesn't print.
 
 ## Conventions
-- **Who:** send `author` in the body or an `X-Author` header (lower-case, ≤ 24 characters; default `agent`). It shows
-  in the timeline as `api:<author>` and on overlays and markers. Requests from the app's own window carry
-  `X-Bench-UI: 1` and are logged as the user (`user_name` in config.json).
+Send a JSON object with finite numbers. Use JSON booleans for switches. Invalid JSON returns 400.
+
+- Send a short lower-case `author` in the body or in `X-Author` to identify an API client. The timeline records
+  `api:<author>`. Overlays and markers use up to 24 characters. Window requests carry `X-Bench-UI: 1` and
+  use the configured name for annotations. These labels identify the caller by convention and provide no authentication.
 - **Replies:** `{"ok": true, …}` or `{"ok": false, "error": "<code>", "message": "<plain text>"}` with a 4xx status.
   Guard refusals use the codes in [the DPS section](#dps-150).
 - **Sessions:** anything that has to be saved while no session runs starts one named `quick`.
@@ -17,15 +19,21 @@ The server listens on **127.0.0.1:8787** only (`BJ_PORT` changes it). JSON in, J
 | Method & path | Body / query | Does |
 |---|---|---|
 | GET `/api/state` | `?history=1` adds recent chart data | instruments, links, session, sync, user name, version |
-| GET `/api/events` | `?id=SESSION&limit=500` | the session timeline |
-| GET `/api/sessions` | | session folders |
-| POST `/api/session/start` | `{name}` | start (stops a running one) |
-| POST `/api/session/stop` | | stop |
+| GET `/api/events` | `?id=SESSION&limit=500` | oldest first, last 500 by default, `limit=0` for all |
+| GET `/api/sessions` | | session folders under the active project or the default session root |
+| POST `/api/session/start` | `{name}` | start, or 409 `session_running` if another session is active |
+| POST `/api/session/stop` | `{force?: bool}` | stop after recording and scope capture have finished |
 | POST `/api/session/export` | `{id?}` | `report.md` + `report.html` into the report folder |
 | POST `/api/note` | `{text}` | timeline note |
 | POST `/api/marker` | `{label}` | timeline marker |
 | GET `/api/clients` | | open windows (browser / desktop) and what they show |
 | GET `/files/{session}/{path}` | | a file from a session folder |
+
+Session IDs for events, file reads and exports resolve within the active project. New session events include
+`session_id` and a one-based `seq`. Older journals can lack these fields. A project export goes into its
+`reports/` directory. Finish recording before stopping a session. A 409 `capture_active` requires waiting
+for the capture. Use `{"force":true}` only to recover from an orphaned recording after a 409 `recording_active`.
+The server closes the file with the chunks it has received, so the video may be incomplete.
 
 ## DPS-150
 | Method & path | Body | Does |
@@ -36,28 +44,32 @@ The server listens on **127.0.0.1:8787** only (`BJ_PORT` changes it). JSON in, J
 | POST `/api/dps/off` | | always allowed, never queued |
 | POST `/api/dps/protect` | `{which: ovp\|ocp\|opp\|otp\|lvp, value}` | protection threshold |
 | POST `/api/dps/preset/save` | `{n: 1–6, v, i}` | write preset M*n* |
-| POST `/api/dps/metering` | `{on}` | Ah/Wh counter |
+| POST `/api/dps/metering` | `{on: bool}` | Ah/Wh counter |
 | POST `/api/dps/device` | `{what: brightness\|volume, value}` | display / beeper |
 
 Refusal codes: `guard_v` (V > 20 V; there is no force path in Bench Journal), `guard_i` (I > 5.1 A), `range`
 (negative, NaN or outside the protection ranges OVP ≤ 32 V, OCP ≤ 5.5 A, OPP ≤ 160 W, OTP ≤ 100 °C, LVP ≤ 30 V),
 `sanity` (OVP/OCP below the present setpoint with the output on), `limit` (above the supply's own maximum),
 `protection` (a protection is active), `no_readback` (setpoints could not be read back), `no_confirmation`
-(missing or expired ON token), `changed` (setpoints changed between the two steps), `readback_differs` (after ON
-the supply reported other setpoints; it was switched off again). Guard refusals are logged as `dps_refused`.
+(missing, expired or cancelled ON token), `changed` (setpoints or port changed), `superseded` (OFF or a link
+change cancelled a pending operation) and `readback_differs` (ON could not be verified and OFF was requested).
+Check the response for OFF confirmation. An unconfirmed OFF leaves output state unknown.
 
 ## 2C23T (scope · meter · generator)
 Writes need the control gate, which is **off at every server start**.
 
 | Method & path | Body | Does |
 |---|---|---|
-| POST `/api/o2/control` | `{enabled}` | the control gate |
+| POST `/api/o2/control` | `{enabled: bool}` | the control gate |
 | POST `/api/o2/mode` | `{mode: dmm\|scope\|gen}` | switch mode |
 | POST `/api/o2/dmm` | `{what: func\|hold\|rel, value}` | DMM function (`DCV ACV RES DIODE CAP CONT TEMP TEMPF DCA ACA DCMA ACMA AUTO`), hold, relative |
 | POST `/api/o2/scope` | `{what, ch?, value?, mode?, src?, edge?, level?}` | `run stop single auto tb vdiv coup ch trig`. For `tb` and `vdiv`, `value` is `+` or `-` (one step) or a value with its unit (`1ms`, `500mV`): the device is stepped until it reports that setting, and the reply has `sent`, `steps` and `value`. Nothing is set by index |
-| POST `/api/o2/gen` | `{action: wave\|freq\|amp\|duty\|run\|stop\|state, value?}` | generator |
+| POST `/api/o2/gen` | `{action: wave\|freq\|amp\|duty\|sweep\|fm\|run\|stop\|state, value?, values?}` | generator |
 | POST `/api/o2/capture` | `{label?}` | waveform CSV + PNG into the session |
 | GET `/api/o2/measure` | | per-channel measurements: `vpp vrms vavg vmax vmin freq period duty_pos duty_neg rise fall`, each tagged `fw` (device) or `calc` (computed from the frame), `null` when not measurable |
+
+For a direct generator sweep, send `values: [mode, ms, startHz, stopHz]`. FM takes `values: [mode, wave, Hz]`.
+The `state` query works with control off.
 
 ## Instrument links
 | Method & path | Body | Does |
@@ -92,6 +104,9 @@ The camera runs in a Bench Journal window; these endpoints ask that window. With
 | POST `/api/camera` | `{action: start\|stop, shell?}` | start or stop the camera in a window |
 | POST `/api/snapshot` | `{label?}` | two PNGs at full resolution: clean, and with overlays + scale bar |
 | POST `/api/record` | `{action: start\|stop}` | microscope video |
+| POST `/api/rec/start` | `{kind?, mime?, layout?}` | begin a window upload and get a `rec` ID |
+| POST `/api/rec/chunk?rec=ID&seq=N` | binary video bytes | start at zero, wait for each acknowledgement, 409 for out-of-order chunks |
+| POST `/api/rec/stop` | `{rec, seconds?}` | close after the final chunk has been acknowledged |
 | POST `/api/scope/frame` | `{with_overlays?, format?}` | the current frame as PNG (not saved); size, camera and calibration in `X-Frame-Meta` |
 | GET `/api/scope/overlays` | | overlays with measurements, the active calibration and any calibration warning |
 | POST `/api/scope/overlays` | `{kind, points, units?: norm\|px\|mm, color?, stroke?, label?, text?, number?, blink?, ttl?, locked?}` | add |
@@ -115,7 +130,7 @@ matches the camera and resolution, otherwise it is refused. Colours: `attention 
 | GET/POST `/api/view/preset/{list\|save\|use\|default\|delete}` | `{name, default?}` | composite presets |
 | POST `/api/view/composite` | `{action: snapshot\|record_start\|record_stop, preset?, label?, clean_video?}` | 1920×1080 composite PNG or 30 fps video, rendered by an open window |
 | GET `/api/view/stats` | | frame rate per window rendering the composite |
-| POST `/api/shell/screenshot` | `{path?, window?}` | screenshot of the desktop app's window (desktop app only) |
+| POST `/api/shell/screenshot` | `{path, window?}` | PNG under the home directory, window `main` (default), `dps`, `o2` or `cam` |
 
 ## Projects and sync
 | Method & path | Body | Does |
@@ -137,7 +152,11 @@ Categories: `session events csv checklist images scope reports videos` (videos o
 | POST `/api/checklist/step` | `{step, done?, verdict?, note?}` | tick, verdict, note |
 | POST `/api/checklist/reading` | `{step, check, source: live \| manual, value?, unit?}` | record a reading. `source` defaults to `live`, which takes the value from the instrument named in the step; send `source: "manual"` with `value` to type one in |
 
+Keychain projects share one token. Removing the `gh` choice only disconnects it from the current project.
+A 409 `keychain` means a save or removal failed. Check the credential status before retrying.
+
 ## WebSocket `/ws`
-Pushes `state` (about 2 Hz), `event` (each timeline event), `overlays`, `chart_marks`, `cursors`, `layout`, `sync`
+Pushes `state`, instrument samples, `event` (each timeline event), `overlays`, `chart_marks`, `chart_cursor`,
+`view_layout`, `sync` (project details), `sync_progress` (project slug, status, last commit and last push)
 and requests to the windows (`snapshot_request`, `comp_request`, …). A client that only listens can ignore message
 types it doesn't know.

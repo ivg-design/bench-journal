@@ -21,7 +21,7 @@
   };
   const FUNCS = [['DCV', 'V⎓'], ['ACV', 'V~'], ['RES', 'Ω'], ['CONT', '•))'], ['DIODE', '→|'], ['CAP', 'F'], ['DCA', 'A⎓'], ['ACA', 'A~'], ['DCMA', 'mA⎓'], ['ACMA', 'mA~'], ['TEMP', '°C'], ['TEMPF', '°F'], ['AUTO', 'Auto']];
   const WAVES = ['sine', 'square', 'sawtooth', 'half-sine', 'full-wave', 'stair+', 'stair-', 'exp-rise', 'exp-fall', 'dc', 'multi-audio', 'sinker-pulse', 'lorentz', 'triangle', 'noise', 'arb'];
-  let st = {}, live = false, lastScope = null, dmmKey = null, stats = null;
+  let st = {}, live = false, lastScope = null, dmmKey = null, lastReading = null, stats = null;
 
   // static controls
   $('selTb').innerHTML = TB_NS.map((ns) => `<option value="${ns}">${fmtTb(ns)}</option>`).join('');
@@ -58,10 +58,11 @@
 
   function scopeFrame() {
     const sc = lastScope; if (!sc || !sc.ok) return null;
-    const c1 = sc.channels.ch1, c2 = sc.channels.ch2; const base = c1 || c2; if (!base) return null;
     const s = sc.settings || {};
-    const n = Math.min(base.t.length, c1 ? c1.v.length : 1e9, c2 && s.ch2_enabled ? c2.v.length : 1e9);
-    return [base.t.slice(0, n), c1 && s.ch1_enabled !== false ? c1.v.slice(0, n) : Array(n).fill(null), c2 && s.ch2_enabled ? c2.v.slice(0, n) : Array(n).fill(null)];
+    const c1 = s.ch1_enabled !== false && sc.channels.ch1, c2 = s.ch2_enabled && sc.channels.ch2;
+    const base = c1 || c2; if (!base) return null;
+    const n = Math.min(base.t.length, c1 ? c1.v.length : Infinity, c2 ? c2.v.length : Infinity);
+    return [base.t.slice(0, n), c1 ? c1.v.slice(0, n) : Array(n).fill(null), c2 ? c2.v.slice(0, n) : Array(n).fill(null)];
   }
   // V/div of the trigger source channel in mV, from the device's own label
   const vdMv = (lbl) => { const v = parseVdivV(lbl); return v == null ? null : Math.round(v * 1e6) / 1e3; };
@@ -73,7 +74,16 @@
   }
 
   BJ.on('state', (d) => {
-    if (d.history) { H.dmm.length = 0; d.history.dmm.forEach((r) => H.dmm.push([r[0], r[1], r[2], r[3]])); dmmChart.render(); }
+    if (d.history) {
+      H.dmm.length = 0;
+      for (const row of d.history.dmm) {
+        const key = `${row[3]}|${row[2]}`;
+        if (key !== dmmKey) { H.dmm.length = 0; stats = null; dmmKey = key; }
+        H.dmm.push(row);
+      }
+      lastReading = st.dmm?.at;
+      dmmChart.render();
+    }
     if (d.scope) onScope({ scope: d.scope });
     $('o2Ctl').checked = !!d.o2_control; gate();
   });
@@ -82,7 +92,7 @@
   rel.className = 'icon'; rel.dataset.lk = 'release'; rel.title = 'Release the port so Open2C23T can use it'; rel.textContent = '⏏'; rel.hidden = true;
   document.querySelector('#pO2 .ph .grow').after(rel);
 
-  BJ.on('o2', ({ o2: d }) => {
+  BJ.on('o2', ({ o2: d, replay }) => {
     if (!d) return;
     BJ.S.o2 = d; st = d.status || {}; live = !!d.connected;
     BJ.renderLink('o2', d, $('o2Link'));
@@ -102,10 +112,11 @@
     $('mUnit').textContent = live ? m.unit || '' : '';
     $('mFn').textContent = live ? `${m.function || '—'}${fresh ? '' : ' (stale)'}` : '—';
     const ds = st.dmm_state || {};
-    $('mFlags').innerHTML = [ds.hold ? '<span class="flag">HOLD</span>' : '', ds.rel ? `<span class="flag">REL ${BJ.sig(ds.ref, 4)}</span>` : ''].join(' ') || 'auto range';
+    $('mFlags').innerHTML = [ds.hold ? '<span class="flag">HOLD</span>' : '', ds.rel ? `<span class="flag">REL ${BJ.sig(ds.ref, 4)}</span>` : ''].filter(Boolean).join(' ') || (live ? 'auto range' : '');
     $('mHold').classList.toggle('on', !!ds.hold); $('mRel').classList.toggle('on', !!ds.rel);
     document.querySelectorAll('#dmmFuncs [data-func]').forEach((b) => b.classList.toggle('on', b.dataset.func === m.function));
-    if (fresh && d.at) {
+    if (!replay && fresh && d.at && (!m.at || m.at !== lastReading)) {
+      lastReading = m.at;
       const key = `${m.function}|${m.unit}`;
       if (key !== dmmKey) { dmmKey = key; H.dmm.length = 0; stats = null; }
       const last = H.dmm[H.dmm.length - 1];
@@ -140,16 +151,15 @@
     }
     $('capBtn').disabled = !live || mode !== 'SCOPE';
     if (mode !== 'SCOPE') $('scInfo').textContent = live ? `scope idle (device in ${mode})` : '—';
-    if (!live) { lastScope = null; scopeChart.render(); }
-    if (mode !== 'SCOPE') renderMeas();
+    if (mode !== 'SCOPE') { if (lastScope) { lastScope = null; scopeChart.render(); } renderMeas(); }
     gate();
     $('tO2').textContent = !live ? (lk.held_by ? 'held' : 'offline') : mode === 'DMM' ? `${BJ.sig(m.value, 5)} ${m.unit || ''}` : mode === 'SCOPE' && st.scope ? `${BJ.sig(st.scope.ch1_vpp_v, 3)} Vpp` : mode;
     $('tO2Sub').textContent = live ? `${mode} · ${m.function || ''}${st.scope ? ' · ' + st.scope.ch1_freq_hz + ' Hz' : ''}` : (lk.mode || '');
   });
 
   function onScope({ scope: sc }) {
-    if (!sc) return;
-    if (!sc.ok) { $('scInfo').textContent = `${sc.error}: ${sc.message}`; return; }
+    if (!sc || !live || String(st.mode).toUpperCase() !== 'SCOPE') return;
+    if (!sc.ok) { lastScope = null; scopeChart.render(); renderMeas(); $('scInfo').textContent = `${sc.error}: ${sc.message}`; return; }
     lastScope = sc;
     const s = sc.settings || {};
     $('scInfo').textContent = `TB ${s.timebase} · CH1 ${s.ch1_vdiv}/div` + (s.ch2_enabled ? ` · CH2 ${s.ch2_vdiv}/div` : '') + (s.running === false ? ' · STOP' : '');
@@ -190,7 +200,7 @@
   function mblock(name, b, compact) {
     const color = name === 'ch1' ? 'var(--c-ch1)' : 'var(--c-ch2)';
     const vd = b && parseVdivV(b.vdiv);
-    const hdr = `<b>${name.toUpperCase()}</b><span>${vd ? (vd < 1 ? `${Math.round(vd * 1000)} mV` : `${vd} V`) + '/div' : ''}${b && b.coupling ? ' · ' + b.coupling : ''}</span>`;
+    const hdr = `<b>${name.toUpperCase()}</b><span>${vd ? (vd < 1 ? `${Math.round(vd * 1000)} mV` : `${vd} V`) + '/div' : ''}${b && b.coupling ? ' · ' + BJ.esc(b.coupling) : ''}</span>`;
     if (!b || !b.enabled) return `<div class="mblk off" style="--c:${color}"><header>${hdr}<em>off</em></header>${compact ? '' : ROWS.map(([l]) => `<div class="mr"><span class="ml">${l}</span><span class="mv">—</span><span class="mu"></span><span class="ms"></span></div>`).join('')}</div>`;
     const c = b.calc || {}; const fw = b.fw || {};
     const val = (key, unit, fwKey) => {
@@ -240,7 +250,10 @@
   $('o2Ctl').onchange = async (e) => {
     const want = e.target.checked;
     if (want && !confirm('Enable 2C23T control? The controls will send commands to the instrument.')) { e.target.checked = false; return; }
-    const r = await BJ.api('/api/o2/control', { enabled: want }); BJ.S.o2Control = r.enabled; gate();
+    const r = await BJ.api('/api/o2/control', { enabled: want });
+    if (!r.ok) msg(r);
+    else if (!$('o2Ctl').disabled) BJ.S.o2Control = !!r.enabled;
+    $('o2Ctl').checked = BJ.S.o2Control; gate();
   };
   const msg = (r, ok) => BJ.setMsg($('o2Msg'), r, ok);
   document.querySelectorAll('#modeRow .mode').forEach((b) => (b.onclick = async () => { const r = await BJ.api('/api/o2/mode', { mode: b.dataset.mode }); msg(r, `mode → ${r.mode} (confirmed)`); }));

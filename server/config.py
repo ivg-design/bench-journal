@@ -31,7 +31,9 @@ _p = os.path.join(CONFIG_DIR, "config.json")
 if os.path.isfile(_p):
     try:
         with open(_p, encoding="utf-8") as f:
-            _cfg = json.load(f) or {}
+            data = json.load(f)
+            if isinstance(data, dict):
+                _cfg = {k: v for k, v in data.items() if isinstance(v, str)}
     except Exception:  # noqa: BLE001
         _cfg = {}
 

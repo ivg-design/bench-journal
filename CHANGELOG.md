@@ -9,9 +9,25 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 - `BJ_LAUNCH_WRAPPER=/path/to/executable` for `scripts/install.sh`: start the server through your own signed launcher.
 
 ### Changed
+- Applied the Two Pulses identity to desktop icons, the waiting screen, web and composite views, exported
+  reports, browser icons and documentation. The supplied small-size drawings are preserved.
+- The pinned Python environment requires 3.12 or later. The installer checks for active sessions and connected
+  instruments, detects icon-only changes, and verifies the staged app before replacing the installed copy.
+- The native windows keep processing server requests when covered on macOS 14 and newer.
 - The installer compares the LaunchAgent file by content, not byte for byte, and keeps a wrapper that is already in
   front of the program. A file that another tool rewrote with the same content, or put its launcher in front of, no
   longer causes a new registration.
+
+### Fixed
+- Recheck DPS output confirmation, port, setpoints and protections at execution. Prioritize OFF and report
+  unconfirmed output explicitly. Reject expired writes, invalid inputs and abbreviated CLI confirmation.
+- Tie scope measurements and exports to one frame. Correct perspective measurements, scale bars, overlay
+  history, camera handoff and chart navigation. Keep controls usable in compact windows.
+- Preserve video chunk order and wait for the final upload. Guard session changes during capture and recording.
+- Resolve journals and reports inside the selected project. Preserve unrelated files during export and retry
+  failed commits. Refresh background sync status and defer GitHub CLI login checks to the project tab.
+- Apply strict checklist limits and reject incompatible readings. Isolate automated checks from live ports,
+  user sessions and credentials.
 
 ## [0.3.0] - 2026-12-24
 ### Added

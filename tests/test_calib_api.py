@@ -12,13 +12,13 @@ import os
 import cv2
 import numpy as np
 import pytest
+from api_body import BENCH
 from aiohttp.test_utils import TestClient, TestServer
 
 import config
 import calib as cb
 import test_calib as tc
 
-pytestmark = pytest.mark.filterwarnings("ignore:It is recommended to use web.AppKey")
 CAL_PATH = os.path.join(config.CONFIG_DIR, "calibrations.json")
 W, H = 1280, 720
 SCALE = 40.0        # px/mm of the synthetic checker
@@ -86,7 +86,7 @@ class FakeCam:
             self.img = img
         h, w = self.img.shape[:2]
         await self.ws.send_str(json.dumps({"type": "camera", "live": True, "device": self.device, "w": w, "h": h}))
-        app_bench = self.client.server.app["bench"]
+        app_bench = self.client.server.app[BENCH]
         for _ in range(100):
             if app_bench.frame.get("w") == w and app_bench.frame.get("h") == h and app_bench.frame.get("camera") == self.device:
                 return
@@ -109,7 +109,7 @@ class FakeCam:
 class Env:
     def __init__(self, client, cam):
         self.client, self.cam = client, cam
-        self.bench = client.server.app["bench"]
+        self.bench = client.server.app[BENCH]
 
     async def req(self, method, path, body=None, author="agent"):
         b = None if body is None else {"author": author, **body}
@@ -316,6 +316,7 @@ def test_check_pass_fail_never_applied_and_explicit_correct():
             assert ok["uncertainty_mm"] > 0 and ok["suggestion"] is None
             st, bad = await e.post("/api/scope/calibration/check", {"id": cid, "p1": [100, 200], "p2": [600, 200], "units": "px", "true_mm": 5.2})
             assert bad["pass"] is False and bad["correction_factor"] == pytest.approx(5.2 / 5.0) and "Not applied" in bad["suggestion"]
+            assert bad["can_correct"] and not ok["can_correct"]
             st, cur = await e.get(f"/api/scope/calibration/{cid}")
             assert cur["calibration"]["model"]["mm_per_px_x"] == pytest.approx(0.01)              # never applied silently
             assert cur["calibration"]["last_check"]["pass"] is False and len(cur["calibration"]["checks"]) == 2
@@ -330,6 +331,8 @@ def test_check_pass_fail_never_applied_and_explicit_correct():
             assert {c["id"] for c in lst["items"]} >= {cid, cr["calibration"]["id"]} and lst["active"] == cr["calibration"]["id"]
             st, bad2 = await e.post("/api/scope/calibration/correct", {"id": cid, "factor": 3})
             assert st == 400
+            st, large = await e.post("/api/scope/calibration/check", {"id": cid, "p1": [100, 200], "p2": [600, 200], "units": "px", "true_mm": 15})
+            assert st == 200 and not large["can_correct"] and "Recalibrate" in large["suggestion"]
         finally:
             await close_env(e)
     run(go())
@@ -455,6 +458,74 @@ def test_overlay_from_another_camera_never_gets_mm():
             assert it["on B"]["measure_text"] == "5.000 mm" and it["on B"]["measure_warning"] is None
             assert it["on A"]["measure"]["length_mm"] is None and it["on A"]["measure_text"] == "500.0 px"
             assert "camera" in it["on A"]["measure_warning"] and it["on A"]["uncertainty"] is None
+            path = f"/api/scope/overlays/{it['on A']['id']}"
+            st, moved = await e.req("PATCH", path, {"dx": 0.1, "units": "norm"})
+            assert st == 200 and "values" not in moved["overlay"] and moved["overlay"]["measured_with"] is None
+            st, refused = await e.req("PATCH", path, {"dx": 1.0, "units": "mm"})
+            assert st == 400 and "mm coordinates refused" in refused["message"]
+        finally:
+            await close_env(e)
+    run(go())
+
+
+def test_pending_save_checks_camera_and_survives_failed_attempt():
+    async def go():
+        e = await make_env(edge_frame())
+        try:
+            _, result = await e.post("/api/scope/calibrate/two-point",
+                                     {"p1": [0, 0], "p2": [100, 0], "units": "px", "length_mm": 1, "save": False})
+            request = {"pending_id": result["pending_id"]}
+            e.cam.device = "other"
+            await e.cam.announce()
+            st, refused = await e.post("/api/scope/calibration/save", request)
+            assert st == 409 and refused["error"] == "incompatible" and not e.bench.cals.items
+            e.cam.device = "fake-cam"
+            await e.cam.announce()
+            st, saved = await e.post("/api/scope/calibration/save", request)
+            assert st == 200 and saved["calibration"]["camera"] == "fake-cam"
+        finally:
+            await close_env(e)
+    run(go())
+
+
+def test_validation_never_partially_edits_calibration_or_overlays():
+    async def go():
+        e = await make_env(edge_frame())
+        try:
+            for method, data in (
+                ("calibrations", {"points": [[0, 0]], "length": 1}),
+                ("calibrations", {"px_length": 100, "length": 1, "unit": "m"}),
+                ("calibrate/grid", {"cols": 2, "rows": 6, "pitch_mm": 1}),
+                ("calibrate/grid", {"cols": 3, "rows": 4.3, "pitch_mm": 1}),
+                ("calibrate/grid", {"cols": 9, "rows": 6, "pitch_mm": 1, "model": "unknown"}),
+                ("calibrate/ruler", {"pitch_mm": 1, "p1": [0, 0], "p2": [1, 0], "band_px": -1}),
+                ("calibrate/two-point", {"p1": [0, 0], "p2": [1, 0], "length_mm": 4, "repeats": [[]]}),
+                ("calibrate/two-point", {"p1": [0, 0], "p2": [1, 0], "length_mm": "Infinity"}),
+                ("calibrate/two-point", {"p1": [0, 0], "p2": [1, 0], "length_mm": 1, "name": []}),
+                ("calibrate/two-point", {"p1": [0, 0], "p2": [1, 0], "length_mm": 1, "save": "false"}),
+            ):
+                st, bad = await e.post(f"/api/scope/{method}", data)
+                assert st in (400, 422) and bad["ok"] is False, bad
+            assert not e.bench.cals.items
+            await e.post("/api/scope/calibrations", {"px_length": 100, "length": 1})
+            for z, value, tol in (([0, 0], 1, 1), ([1, 0], -1, 1), ([1, 0], 1, -1)):
+                st, bad = await e.post("/api/scope/calibration/check",
+                                       {"p1": [0, 0], "p2": z, "true_mm": value, "tol_pct": tol})
+                assert st in (400, 422) and not bad["ok"]
+            assert "last_check" not in e.bench.cals.items[0]
+            _, made = await e.post("/api/scope/overlays", {"kind": "line", "points": [[0, 0], [0.2, 0.2]], "label": "L"})
+            path = f"/api/scope/overlays/{made['overlay']['id']}"
+            for edit in ({"dx": 0.1, "color": "bad"}, {"dx": "nan"}, {"points": [[0.5, 0.5]]}, {"stroke": "bad"}):
+                st, bad = await e.req("PATCH", path, edit)
+                assert st == 400 and bad["error"] == "bad_overlay"
+            for clear in ({"only": ""}, {"author_filter": []}, {"include_locked": "false"}, {"agents_only": 1}):
+                st, bad = await e.post("/api/scope/overlays/clear", clear)
+                assert st == 400 and not bad["ok"]
+            _, after = await e.get("/api/scope/overlays")
+            assert after["items"] == [made["overlay"]]
+            await e.post("/api/scope/calibration/use", {"id": None})
+            st, moved = await e.req("PATCH", path, {"dx": 0.1, "label": None})
+            assert st == 200 and "values" not in moved["overlay"] and moved["overlay"]["label"] is None
         finally:
             await close_env(e)
     run(go())

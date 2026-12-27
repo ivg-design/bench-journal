@@ -9,6 +9,7 @@
   const COL = { bg: '#0b0d10', panel: '#12151a', panel2: '#171b21', line: '#2c333d', tx: '#e2e6ec', mut: '#8b94a1', dim: '#5a6370', acc: '#e3a03a', v: '#e8b55a', i: '#5cc2d6', p: '#b49cf2', dmm: '#82d39a', ch1: '#f0d04a', ch2: '#5fb2f0', red: '#e5484d' };
   let layout = { main: 'scope', pips: [], label: '' }, presets = {}, defPreset = null;
   let running = false, target = 30, reduced = false, lastT = 0, fpsS = [], costS = [], sel = null, rec = null, needCharts = true;
+  let frameRequest, starting = null;
 
   // ---------------- offscreen mirror charts (crisp at composite size, same data/markers/cursors as the live charts)
   const srcBox = $('compSrc');
@@ -32,7 +33,9 @@
   const MEAS_W = 0.21;   // the scope main view keeps its measurement column free of tiles
   function pipRect(p) {
     const w = p.w * W, h = w * 9 / 16, m = 0.016 * W;
-    if (p.x != null && p.y != null) return [p.x * W, HEAD + p.y * (HH - HEAD), w, h];
+    if (p.x != null && p.y != null) {
+      return [Math.max(0, Math.min(W - w, p.x * W)), Math.max(HEAD, Math.min(HH - h, HEAD + p.y * (HH - HEAD))), w, h];
+    }
     const right = layout.main === 'scope' ? W * (1 - MEAS_W) : W;
     const x = p.corner && p.corner[1] === 'l' ? m : right - w - m;
     const y = p.corner && p.corner[0] === 't' ? HEAD + m : HH - h - m;
@@ -76,7 +79,7 @@
       g.fillText(b && b.enabled ? `${b.vdiv || ''}/div ${b.coupling || ''}` : 'off', x + 10 + fs * 2.6, cy + fs);
       if (compact) {
         let cx = x + w * 0.42;
-        for (const [l, k, u] of rows) { const v = b && b.enabled ? ((k === 'vpp' && b.fw.vpp) || (k === 'freq' && b.fw.freq) || b.calc[k]) : null; const [n2, uu] = fmtEng(v, u); g.fillStyle = COL.mut; g.font = sans(fs * 0.8, 500); g.fillText(l, cx, cy + fs); g.fillStyle = COL.tx; g.font = mono(fs); g.textAlign = 'right'; g.fillText(n2, cx + fs * 5.8, cy + fs); g.textAlign = 'left'; g.fillStyle = COL.mut; g.font = mono(fs * 0.75); g.fillText(uu, cx + fs * 6.0, cy + fs); cx += w * 0.29; }
+        for (const [l, k, u] of rows) { const v = b && b.enabled ? (b.fw?.[k] ?? b.calc?.[k]) : null; const [n2, uu] = fmtEng(v, u); g.fillStyle = COL.mut; g.font = sans(fs * 0.8, 500); g.fillText(l, cx, cy + fs); g.fillStyle = COL.tx; g.font = mono(fs); g.textAlign = 'right'; g.fillText(n2, cx + fs * 5.8, cy + fs); g.textAlign = 'left'; g.fillStyle = COL.mut; g.font = mono(fs * 0.75); g.fillText(uu, cx + fs * 6.0, cy + fs); cx += w * 0.29; }
         cy += lh; continue;
       }
       cy += lh * 1.75;
@@ -120,9 +123,9 @@
     g.fillStyle = COL.panel; g.fillRect(x, y, w, h);
     const fs = big ? h / 3.2 : h / 3.4; const pad = w * 0.04;
     g.fillStyle = COL.mut; g.font = sans(Math.max(12, fs * 0.22), 650); g.fillText(`2C23T DMM · ${m.function || '—'}${fresh ? '' : ' · stale'}`, x + pad, y + fs * 0.32);
-    g.fillStyle = COL.dmm; g.globalAlpha = fresh ? 1 : 0.4; g.font = mono(fs, 500);
+    g.save(); g.fillStyle = COL.dmm; g.globalAlpha *= fresh ? 1 : 0.4; g.font = mono(fs, 500);
     const val = !live ? '—' : m.overload ? 'OL' : m.value != null ? BJ.sig(m.value, 5) : '—'; g.fillText(val, x + pad, y + fs * 1.25);
-    const vw = g.measureText(val).width; g.fillStyle = COL.mut; g.font = mono(fs * 0.36); g.fillText(m.unit || '', x + pad + vw + 10, y + fs * 1.25); g.globalAlpha = 1;
+    const vw = g.measureText(val).width; g.fillStyle = COL.mut; g.font = mono(fs * 0.36); g.fillText(m.unit || '', x + pad + vw + 10, y + fs * 1.25); g.restore();
     const ds = st.dmm_state || {}; g.font = mono(Math.max(11, fs * 0.18), 700); g.fillStyle = COL.acc; g.fillText([ds.hold ? 'HOLD' : '', ds.rel ? 'REL' : ''].join(' '), x + w - pad - fs * 1.2, y + fs * 0.32);
     const rows = (BJ.hist.dmm || []).filter((r) => r[0] > Date.now() / 1000 - 120);
     const sy = y + fs * 1.45, sh = h - fs * 1.45 - pad; if (sh > 16) sparkline(rows, 1, x + pad, sy, w - 2 * pad, sh, COL.dmm);
@@ -144,7 +147,10 @@
     g.fillStyle = COL.line; g.fillRect(0, HEAD - 1, W, 1);
     const s = BJ.S.session; let x = 22;
     if (rec) { g.fillStyle = COL.red; g.beginPath(); g.arc(x + 7, HEAD / 2, 7, 0, 7); g.fill(); g.font = mono(18, 700); g.fillText('REC ' + BJ.hms((performance.now() - rec.t0) / 1000).slice(2), x + 22, HEAD / 2 + 6); x += 150; }
-    g.fillStyle = COL.tx; g.font = sans(20, 650); g.fillText('Bench Journal', x, HEAD / 2 + 7); x += 160;
+    const logo = $('wordmark');
+    if (logo?.complete && logo.naturalWidth) g.drawImage(logo, x, (HEAD - 18) / 2, 18 * 1941.64 / 222, 18);
+    else { g.fillStyle = COL.tx; g.font = sans(20, 650); g.fillText('Bench Journal', x, HEAD / 2 + 7); }
+    x += 180;
     g.fillStyle = COL.mut; g.font = sans(18, 500); g.fillText(s ? `${s.name}  ·  ${BJ.hms(Date.now() / 1000 - s.started_ts)}` : 'no session', x, HEAD / 2 + 7);
     if (layout.label) { g.font = sans(19, 650); g.fillStyle = COL.acc; g.textAlign = 'center'; g.fillText(layout.label, W / 2 + 120, HEAD / 2 + 7); g.textAlign = 'left'; }
     g.fillStyle = COL.mut; g.font = mono(18); g.textAlign = 'right'; g.fillText(new Date().toLocaleString([], { hour12: false }), W - 22, HEAD / 2 + 6); g.textAlign = 'left';
@@ -155,7 +161,7 @@
     drawSource(layout.main, 0, HEAD, W, HH - HEAD, true);
     for (const p of layout.pips) {
       const [x, y, w, h] = pipRect(p);
-      g.save(); g.globalAlpha = 1; g.shadowColor = 'rgba(0,0,0,0.6)'; g.shadowBlur = 24; g.fillStyle = COL.bg; rr(x, y, w, h, 10); g.fill(); g.restore();
+      if ((p.opacity ?? 1) === 1) { g.save(); g.shadowColor = 'rgba(0,0,0,0.6)'; g.shadowBlur = 24; g.fillStyle = COL.bg; rr(x, y, w, h, 10); g.fill(); g.restore(); }
       g.save(); rr(x, y, w, h, 10); g.clip(); g.globalAlpha = p.opacity ?? 1; drawSource(p.src, x, y, w, h, false); g.restore();
       g.save(); g.strokeStyle = sel === p.src ? COL.acc : COL.line; g.lineWidth = sel === p.src ? 3 : 1.5; rr(x, y, w, h, 10); g.stroke(); g.restore();
       if (p.src === 'cam' || p.src === 'scope') { g.fillStyle = 'rgba(11,13,16,0.78)'; g.font = sans(14, 650); const lw = g.measureText(NAMES[p.src]).width + 16; rr(x + 8, y + 8, lw, 22, 5); g.fill(); g.fillStyle = COL.mut; g.fillText(NAMES[p.src], x + 16, y + 24); }
@@ -180,10 +186,10 @@
       if (!reduced && costS.length >= 30 && avg > 26) { reduced = true; target = 15; }
       else if (reduced && costS.length >= 60 && avg < 12) { reduced = false; target = 30; }
     }
-    requestAnimationFrame(loop);
+    frameRequest = requestAnimationFrame(loop);
   }
-  function start() { if (running) return; running = true; needCharts = true; lastT = 0; requestAnimationFrame(loop); }
-  function stop() { if (rec) return; running = false; }
+  function start() { if (running) return; running = true; needCharts = true; lastT = 0; frameRequest = requestAnimationFrame(loop); }
+  function stop() { if (rec || starting) return; running = false; cancelAnimationFrame(frameRequest); }
   setInterval(() => {
     const fps = fpsS.length; $('compFps').textContent = running ? `${fps} fps${reduced ? ' (reduced)' : ''}` : 'paused';
     $('compFps').className = 'badge ' + (running ? (reduced ? 'real' : 'ok') : '');
@@ -213,6 +219,7 @@
     renderTileCtl();
   }
   frame.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !e.isPrimary) return;
     const f = e.target.closest('.pipframe'); if (!f) { sel = null; renderFrames(); return; }
     const p = layout.pips.find((q) => q.src === f.dataset.src); sel = p.src; f.classList.add('sel');
     const s = frame.clientWidth / W; const [x0, y0, w0] = pipRect(p); const sx = e.clientX, sy = e.clientY;
@@ -221,12 +228,13 @@
     const mv = (ev) => {
       const dx = (ev.clientX - sx) / s, dy = (ev.clientY - sy) / s;
       if (resize) p.w = Math.max(0.1, Math.min(0.6, (w0 + dx) / W));
-      else { delete p.corner; p.x = Math.max(0, Math.min(1 - p.w, (x0 + dx) / W)); p.y = Math.max(0, Math.min(1, (y0 + dy - HEAD) / (HH - HEAD))); }
+      else { delete p.corner; p.x = (x0 + dx) / W; p.y = (y0 + dy - HEAD) / (HH - HEAD); }
       const [nx, ny, nw, nh] = pipRect(p);   // move this frame in place (re-creating it would drop the pointer capture)
+      if (p.x != null) { p.x = nx / W; p.y = (ny - HEAD) / (HH - HEAD); }
       Object.assign(f.style, { left: nx * s + 'px', top: ny * s + 'px', width: nw * s + 'px', height: nh * s + 'px' });
     };
     const up = () => {
-      f.removeEventListener('pointermove', mv); f.removeEventListener('pointerup', up);
+      f.removeEventListener('pointermove', mv); f.removeEventListener('pointerup', up); f.removeEventListener('pointercancel', up);
       if (!resize && p.x != null) {  // snap to the nearest corner when close to it
         const [x, y, w, h] = pipRect(p); const m = 0.05 * W;
         const l = x < m, r = x + w > W - m, t = y < HEAD + m, b = y + h > HH - m;
@@ -234,7 +242,7 @@
       }
       renderFrames(); pushLayout();
     };
-    f.addEventListener('pointermove', mv); f.addEventListener('pointerup', up);
+    f.addEventListener('pointermove', mv); f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
   });
   function renderTileCtl() {
     const p = layout.pips.find((q) => q.src === sel); const el = $('compTileCtl');
@@ -259,68 +267,115 @@
     $('compMain').value = layout.main;
     const used = new Set([layout.main, ...layout.pips.map((p) => p.src)]);
     $('compAdd').innerHTML = '<option value="">+ PiP…</option>' + Object.keys(NAMES).filter((k) => !used.has(k)).map((k) => `<option value="${k}">${NAMES[k]}</option>`).join('');
+    const previous = $('compPreset').value;
     $('compPreset').innerHTML = Object.keys(presets).map((n) => `<option ${n === defPreset ? 'data-def' : ''}>${BJ.esc(n)}</option>`).join('');
+    if (Object.hasOwn(presets, previous)) $('compPreset').value = previous;
     $('compPresetDef').title = `default for recording: ${defPreset || 'none'}`;
     if (document.activeElement !== $('compLabel')) $('compLabel').value = layout.label || '';
   }
   $('compMain').onchange = () => { const m = $('compMain').value; layout.pips = layout.pips.filter((p) => p.src !== m); layout.main = m; pushLayout(); };
   $('compAdd').onchange = () => { const s = $('compAdd').value; if (!s) return; const used = layout.pips.map((p) => p.corner); const c = ['br', 'tr', 'bl', 'tl'].find((x) => !used.includes(x)) || 'br'; layout.pips.push({ src: s, corner: c, w: 0.28, opacity: 1 }); sel = s; pushLayout(); };
   $('compLabel').onchange = () => { layout.label = $('compLabel').value; pushLayout(); };
-  $('compPresetUse').onclick = () => BJ.api('/api/view/preset/use', { name: $('compPreset').value });
+  $('compPresetUse').onclick = async () => { const r = await BJ.api('/api/view/preset/use', { name: $('compPreset').value }); if (!r.ok) BJ.toast(r.message, true); };
   $('compPresetSave').onclick = async () => { const n = await BJ.ask('Save this layout as preset', ''); if (n) { const r = await BJ.api('/api/view/preset/save', { name: n }); BJ.toast(r.ok ? `Preset "${n}" saved` : r.message, !r.ok); } };
   $('compPresetDef').onclick = async () => { const n = $('compPreset').value; const r = await BJ.api('/api/view/preset/default', { name: n }); BJ.toast(r.ok ? `"${n}" is the recording default` : r.message, !r.ok); };
   BJ.on('view_layout', (d) => { layout = d.layout; needCharts = true; renderToolbar(); renderFrames(); });
   BJ.on('view_presets', (d) => { presets = d.presets; defPreset = d.default; renderToolbar(); });
-  fetch('/api/view/layout').then((r) => r.json()).then((d) => { layout = d.current; presets = d.presets; defPreset = d.default; renderToolbar(); renderFrames(); });
+  BJ.on('open', async () => {
+    const d = await BJ.api('/api/view/layout', undefined, 'GET');
+    if (!d.ok) return BJ.toast(d.message, true);
+    layout = d.current; presets = d.presets; defPreset = d.default; needCharts = true; renderToolbar(); renderFrames();
+  });
 
   // ---------------- snapshot + record
   const toBlob = (c) => new Promise((res) => c.toBlob(res, 'image/png'));
   async function snapshot(reqId, label) {
-    const wasRunning = running; if (!running) { needCharts = true; Object.values(mirrors).forEach((m) => m.render()); }
-    needCharts = true; render();
-    const fd = new FormData();
-    fd.append('meta', JSON.stringify({ layout, w: W, h: HH, req: reqId, label }));
-    fd.append('composite', await toBlob(cv), 'composite.png');
-    if ([layout.main, ...layout.pips.map((p) => p.src)].includes('cam') && BJ.cam.live()) { const b = await BJ.cam.cleanPNG(); if (b) fd.append('cam', b, 'microscope.png'); }
-    const r = await fetch('/api/upload/composite', { method: 'POST', headers: { 'X-Bench-UI': '1' }, body: fd }).then((x) => x.json());
-    if (!wasRunning && !document.body.classList.contains('mode-comp')) running = false;
+    let r;
+    try {
+      needCharts = true; render();
+      const fd = new FormData();
+      fd.append('meta', JSON.stringify({ layout, w: W, h: HH, req: reqId, label }));
+      const withCam = [layout.main, ...layout.pips.map((p) => p.src)].includes('cam') && BJ.cam.live();
+      const [image, camera] = await Promise.all([toBlob(cv), withCam ? BJ.cam.cleanPNG() : null]);
+      if (!image || (withCam && !camera)) throw new Error('Could not encode snapshot');
+      fd.append('composite', image, 'composite.png');
+      if (camera) fd.append('cam', camera, 'microscope.png');
+      r = await fetch('/api/upload/composite', { method: 'POST', headers: { 'X-Bench-UI': '1' }, body: fd }).then((x) => x.json());
+    } catch (e) { r = { ok: false, error: 'snapshot', message: e.message }; }
     if (r.ok) BJ.toast(`Composite saved: ${r.file.split('/').pop()}`); else BJ.toast(`${r.error}: ${r.message}`, true);
     return r;
   }
   function pickMime() { const c = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']; return c.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || ''; }
-  async function recStart(clean) {
-    if (rec) return { ok: false, error: 'busy', message: 'already recording' };
-    start();
-    const mime = pickMime();
-    const r = await BJ.api('/api/rec/start', { mime, kind: 'composite', layout, device: 'composite' });
-    if (!r.ok) return r;
+  const recFailure = (e) => ({ ok: false, error: 'recording_failed', message: e.message || String(e) });
+  async function openRecording(clean) {
     const stream = cv.captureStream(30);
-    const mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 10e6 } : undefined);
-    rec = { mr, id: r.rec, seq: 0, chain: Promise.resolve(), t0: performance.now(), file: r.file, clean };
-    mr.ondataavailable = (e) => {
-      if (!e.data || !e.data.size) return; const info = rec, seq = info.seq++;
-      info.chain = info.chain.then(() => fetch(`/api/rec/chunk?rec=${info.id}&seq=${seq}`, { method: 'POST', headers: { 'X-Bench-UI': '1' }, body: e.data }).then((x) => x.json()));
-    };
-    mr.start(2000);  // 2 s chunks: a crash loses at most ~2 s
-    if (clean && BJ.cam.live()) BJ.cam.recStart();
-    $('compRec').textContent = 'Stop'; $('compRec').classList.add('rec');
-    return { ok: true, file: r.file, mime: mr.mimeType || mime };
+    let cleanId, r;
+    try {
+      const mime = pickMime();
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 10e6 } : undefined);
+      if (clean) {
+        const camera = await BJ.cam.recStart();
+        if (!camera.ok) return camera;
+        cleanId = camera.rec;
+      }
+      r = await BJ.api('/api/rec/start', { mime: mr.mimeType || mime, kind: 'composite', layout, device: 'composite' });
+      if (!r.ok) return r;
+      const info = { mr, rec: r.rec, seq: 0, chain: Promise.resolve(), t0: performance.now() };
+      info.closed = new Promise((resolve) => { info.resolve = resolve; });
+      BJ.queueRecordingChunks(mr, info, recFailure);
+      mr.onerror = (e) => { info.failure = recFailure(e.error || 'Media recorder failed'); };
+      mr.onstop = async () => {
+        const seconds = (performance.now() - info.t0) / 1000;
+        $('compRec').disabled = true;
+        stream.getTracks().forEach((t) => t.stop());
+        const camera = cleanId ? BJ.cam.recStop(cleanId) : null;
+        await info.chain;
+        const saved = await BJ.api('/api/rec/stop', { rec: info.rec, seconds });
+        const raw = await camera;
+        const result = info.failure || (raw && !raw.ok ? raw : saved);
+        rec = null;
+        $('compRec').disabled = false; $('compRec').textContent = 'Record'; $('compRec').classList.remove('rec');
+        if (!document.body.classList.contains('mode-comp')) stop();
+        BJ.toast(result.ok ? `Composite recording saved: ${saved.file.split('/').pop()} (${seconds.toFixed(0)} s)` : `${result.error}: ${result.message}`, !result.ok);
+        info.resolve(result);
+      };
+      start();
+      mr.start(2000);
+      rec = info;
+      $('compRec').textContent = 'Stop'; $('compRec').classList.add('rec');
+      return { ok: true, file: r.file, mime: mr.mimeType || mime };
+    } finally {
+      if (!rec) {
+        stream.getTracks().forEach((t) => t.stop());
+        if (cleanId) await BJ.cam.recStop(cleanId);
+        if (r?.ok) await BJ.api('/api/rec/stop', { rec: r.rec });
+      }
+    }
+  }
+  async function recStart(clean) {
+    if (rec || starting) return { ok: false, error: 'busy', message: 'already recording' };
+    $('compRec').disabled = true;
+    starting = openRecording(clean).catch(recFailure);
+    try { return await starting; }
+    finally {
+      $('compRec').disabled = false; starting = null;
+      if (!document.body.classList.contains('mode-comp')) stop();
+    }
   }
   async function recStop() {
+    if (starting) {
+      const result = await starting;
+      if (!result.ok) return result;
+    }
     if (!rec) return { ok: false, error: 'not_recording', message: 'no composite recording' };
-    const info = rec;
-    const done = new Promise((res) => (info.mr.onstop = res));
-    info.mr.stop(); await done; await info.chain;
-    if (info.clean) BJ.cam.recStop();
-    const secs = (performance.now() - info.t0) / 1000;
-    const s = await BJ.api('/api/rec/stop', { rec: info.id, seconds: secs });
-    rec = null; $('compRec').textContent = 'Record'; $('compRec').classList.remove('rec');
-    if (!document.body.classList.contains('mode-comp')) running = false;
-    BJ.toast(s.ok ? `Composite recording saved: ${s.file.split('/').pop()} (${secs.toFixed(0)} s)` : `${s.error}: ${s.message}`, !s.ok);
-    return s;
+    if (rec.mr.state !== 'inactive') rec.mr.stop();
+    return rec.closed;
   }
   $('compSnap').onclick = () => snapshot();
-  $('compRec').onclick = () => (rec ? recStop() : recStart($('compClean').checked));
+  $('compRec').onclick = async () => {
+    const result = await (rec ? recStop() : recStart($('compClean').checked));
+    if (!result.ok) BJ.toast(`${result.error}: ${result.message}`, true);
+  };
   BJ.on('comp_request', async (d) => {
     if (d.action === 'snapshot') { const r = await snapshot(d.id, d.label); if (!r.ok) BJ.api('/api/view/composite/ack', { req: d.id, ...r }); return; }
     const r = d.action === 'record_start' ? await recStart(d.clean_video) : await recStop();
@@ -329,6 +384,7 @@
   // right-click over the microscope inside the composite: the same overlay menu (delete / edit / lock / …)
   frame.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    if (!BJ.cam.live() || (e.target.closest('.pipframe')?.dataset.src || layout.main) !== 'cam') return;
     const li = BJ.cam.lastInto && BJ.cam.lastInto(); if (!li) return;
     const r = frame.getBoundingClientRect(); const k = W / r.width;
     const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
@@ -337,5 +393,5 @@
     const dpr = devicePixelRatio || 1;
     BJ.camMenu.open(e.clientX, e.clientY, BJ.camMenu.hits(x, y, toS, (9 * k) / dpr));
   });
-  BJ.comp = { render, snapshot, recStart, recStop, layout: () => layout, fps: () => fpsS.length, target: () => target, start, running: () => running };
+  BJ.comp = { render, snapshot, recStart, recStop, recording: () => !!(rec || starting), layout: () => layout, fps: () => fpsS.length, target: () => target, start, running: () => running };
 })();

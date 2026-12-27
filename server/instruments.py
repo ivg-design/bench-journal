@@ -1,7 +1,7 @@
 """Thin async clients for the two instrument apps' control sockets.
 
-Both apps own their serial ports. Bench Journal never opens a serial port: it only talks
-JSON over the apps' Unix sockets, exactly as the dps150ctl / o2c23ctl clients do.
+In bridge mode both apps own their serial ports. These clients exchange JSON over
+the apps' Unix sockets, exactly as the dps150ctl / o2c23ctl clients do.
 
   DPS-150 Control (CLI):   one JSON request line in, one JSON reply line out.
   Open2C23T (CLI):         one JSON request line in, JSON lines out; the last one carries "ok".
@@ -9,6 +9,9 @@ JSON over the apps' Unix sockets, exactly as the dps150ctl / o2c23ctl clients do
 import asyncio
 import json
 import os
+
+from api_body import json_object
+from guards import check_setpoints
 
 HOME = os.path.expanduser("~")
 DPS_SOCK = os.environ.get("BJ_DPS_SOCK", f"{HOME}/Library/Application Support/DPS150Control/ctl.sock")
@@ -23,26 +26,18 @@ async def _request(sock_path: str, req: dict, timeout: float) -> dict:
         return {"ok": False, "error": "app_not_running",
                 "message": f"cannot reach {sock_path} ({type(e).__name__})"}
     try:
-        writer.write((json.dumps(req) + "\n").encode())
-        await writer.drain()
-        final = None
-        while True:
-            line = await asyncio.wait_for(reader.readline(), timeout)
-            if not line:
-                break
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and "ok" in obj:
-                final = obj
-                break
-        if final is None:
-            return {"ok": False, "error": "no_reply", "message": "the app closed the socket without a reply"}
-        return final
+        # Progress lines cannot extend the request deadline indefinitely.
+        async with asyncio.timeout(timeout):
+            writer.write((json.dumps(req, allow_nan=False) + "\n").encode())
+            await writer.drain()
+            while line := await reader.readline():
+                try:
+                    obj = json_object(line)
+                except ValueError:
+                    continue
+                if isinstance(obj.get("ok"), bool):
+                    return obj
+            return {"ok": False, "error": "no_reply", "message": "the app closed the socket without a valid reply"}
     except asyncio.TimeoutError:
         return {"ok": False, "error": "timeout", "message": f"no reply within {timeout:.0f} s"}
     except Exception as e:  # noqa: BLE001
@@ -50,7 +45,7 @@ async def _request(sock_path: str, req: dict, timeout: float) -> dict:
     finally:
         try:
             writer.close()
-            await writer.wait_closed()
+            await asyncio.wait_for(writer.wait_closed(), 1.0)
         except Exception:  # noqa: BLE001
             pass
 
@@ -68,6 +63,9 @@ class DPS:
         return await self.call({"cmd": "status"}, 5.0)
 
     async def set(self, v=None, i=None):
+        g = check_setpoints(v, i)
+        if g:
+            return {"ok": False, "cmd": "set", "error": g[0], "message": g[1]}
         req = {"cmd": "set"}
         if v is not None:
             req["v"] = float(v)

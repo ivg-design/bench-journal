@@ -1,23 +1,35 @@
-"""TEST ONLY keyring backend: a JSON file (path in BJ_TEST_KEYRING_FILE), shared with the askpass subprocess.
-Never used outside tests (selected with PYTHON_KEYRING_BACKEND=fake_keyring.FileKeyring)."""
-import json, os
+"""TEST ONLY keyring backend shared with the askpass subprocess via BJ_TEST_KEYRING_FILE."""
+import json
+import os
+from pathlib import Path
+
 from keyring.backend import KeyringBackend
 
 
 class FileKeyring(KeyringBackend):
     priority = 1
 
+    @property
+    def path(self):
+        return Path(os.environ["BJ_TEST_KEYRING_FILE"])
+
     def _load(self):
-        p = os.environ["BJ_TEST_KEYRING_FILE"]
-        return json.load(open(p)) if os.path.exists(p) else {}
+        return json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def _save(self, data):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, self.path)
 
     def get_password(self, service, username):
         return self._load().get(f"{service}/{username}")
 
     def set_password(self, service, username, password):
-        d = self._load(); d[f"{service}/{username}"] = password
-        json.dump(d, open(os.environ["BJ_TEST_KEYRING_FILE"], "w"))
+        data = self._load()
+        data[f"{service}/{username}"] = password
+        self._save(data)
 
     def delete_password(self, service, username):
-        d = self._load(); d.pop(f"{service}/{username}", None)
-        json.dump(d, open(os.environ["BJ_TEST_KEYRING_FILE"], "w"))
+        data = self._load()
+        data.pop(f"{service}/{username}", None)
+        self._save(data)

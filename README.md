@@ -1,4 +1,7 @@
-# Bench Journal
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-on-dark.svg">
+  <img src="docs/images/logo-on-light.svg" alt="Bench Journal" height="70">
+</picture>
 
 A bench app for macOS. It puts a **FNIRSI DPS-150** power supply, a **FNIRSI 2C23T** scope/meter/generator
 (running the OpenScope firmware) and a **USB microscope** in one window. Everything you do at the bench is
@@ -17,7 +20,7 @@ scripts can work alongside you through a local API and a CLI.
   tagged as the device's own or computed from the waveform.
 - **Microscope with real dimensions.** Calibrate with a grid, a ruler or two points, then measure lines, circles,
   angles and areas in mm with an uncertainty. If the camera or resolution changes, sizes fall back to pixels with a
-  warning, never a wrong number.
+  warning. Recheck the calibration after changing optics or swapping identical cameras.
 - **Sessions you can share.** Each session is a folder with CSV logs, images, captures and video, plus a Markdown/HTML
   report. Projects can sync to a private GitHub repository.
 - **Agents as lab partners.** An agent can read the instruments, grab a microscope frame, point at a solder joint
@@ -35,7 +38,7 @@ Every screenshot comes from the built-in instrument emulators and a synthetic ca
 (`tests/make_screenshots.mjs`); no real hardware or camera is involved.
 
 ## Requirements
-- macOS 13 or newer (Apple silicon or Intel), Python 3.11+.
+- macOS 13 or newer (Apple silicon or Intel), Python 3.12+.
 - For the desktop app: Rust (pinned in `desktop/rust-toolchain.toml`) and Node 18+. The server and web UI also
   work without it, in Chrome or Safari at http://127.0.0.1:8787.
 - Instruments:
@@ -62,7 +65,9 @@ microscope.
   as **Bench Journal** in System Settings › General › Login Items. To get that name, the installer adds a small
   launcher to the installed app and signs the app again (ad hoc). With `--server-only` the item is listed as
   "python".
-- **Running it again** is quiet: an unchanged app is left alone and the server is only restarted.
+- **Updating from source.** Finish recordings, stop the session, release both instruments and quit the desktop app.
+  Run `scripts/install.sh --build` to rebuild the shell and icons. The installer verifies a staged copy before
+  replacing the app. An unchanged build only needs a server restart.
 - **Your own launcher:** if you start your background services through a launcher you signed yourself, so that
   macOS groups them under it in Login Items, run `BJ_LAUNCH_WRAPPER=/path/to/executable scripts/install.sh`. The
   server is then started through that executable, which must run the arguments it is given. A wrapper that is
@@ -99,6 +104,7 @@ Read the [agent guide](docs/AGENT-GUIDE.md) first. Then see the [CLI reference](
 | [Calibration](docs/CALIBRATION.md) | microscope calibration methods, accuracy, uncertainty |
 | [Agent guide](docs/AGENT-GUIDE.md) | how agents should use the bench |
 | [CLI](docs/CLI.md) · [API](docs/API.md) | `benchctl` and HTTP/WebSocket reference |
+| [Audit](docs/AUDIT.md) | review scope, fixes, test results and remaining hardware checks |
 | [Architecture](docs/ARCHITECTURE.md) | how the pieces fit, files on disk |
 | [Protocols](docs/PROTOCOLS.md) | DPS-150 and 2C23T USB protocols, with credits |
 | [DPS-150 driver](docs/DRIVER-DPS150.md) · [2C23T driver](docs/DRIVER-2C23T.md) | driver notes and test results |
@@ -109,7 +115,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
 .venv/bin/python -m pytest -q          # drivers on pty emulators, guards, calibration, overlays, sync (local repos, mocked GitHub)
 tests/ci_smoke.sh                      # server + benchctl against the emulators
 ```
-The browser end-to-end tests (`tests/e2e*.mjs`) need Chrome and `npm install` in `tests/node`. They use a fake camera
+The browser end-to-end tests (`tests/e2e*.mjs`) need Chrome and `npm ci` in `tests/node`. They use a fake camera
 and the emulators. **No test ever opens a real instrument port.** See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Safety

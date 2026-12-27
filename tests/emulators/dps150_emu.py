@@ -360,6 +360,8 @@ class Emulator:
             self.tick()
 
     def stop(self):
+        if not self.running:
+            return  # the descriptor may already have been reused after an unplug test
         self.running = False
         t = getattr(self, 'thread', None)
         if t is not None and t is not threading.current_thread():

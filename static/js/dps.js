@@ -26,13 +26,20 @@
   rel.className = 'icon'; rel.dataset.lk = 'release'; rel.title = 'Release the port (output left as it is) so the DPS-150 app can use it'; rel.textContent = '⏏'; rel.hidden = true;
   document.querySelector('#pDps .ph .grow').after(rel);
 
-  BJ.on('dps', ({ dps: d }) => {
+  let preparing = false, linkVersion = 0;
+  BJ.on('dps', ({ dps: d, replay }) => {
     if (!d) return;
     BJ.S.dps = d; st = d.status || {}; live = !!d.connected;
+    if (!live) {
+      linkVersion++;
+      if ($('onDlg').open) $('onDlg').close('cancel');
+    }
     BJ.renderLink('dps', d, $('dpsLink'));
     const lk = d.link || {};
     rel.hidden = !(live && lk.mode === 'direct');
-    ['setBtn', 'onBtn', 'inV', 'inI', 'meterBtn', 'inBright', 'inVol'].forEach((k) => ($(k).disabled = !live));
+    renderPresets(); renderProt();
+    $('onBtn').disabled = !live || preparing;
+    ['setBtn', 'inV', 'inI', 'meterBtn', 'inBright', 'inVol'].forEach((k) => ($(k).disabled = !live));
     document.querySelectorAll('#pDps .st, #presets button, #protTbl button, #protTbl input').forEach((b) => (b.disabled = !live));
     const b = $('dpsBadge');
     if (live) {
@@ -54,8 +61,7 @@
     if (live && !dirty.v && document.activeElement !== $('inV')) $('inV').value = BJ.fmt(st.vset, 2);
     if (live && !dirty.i && document.activeElement !== $('inI')) $('inI').value = BJ.fmt(st.iset, 3);
     renderPending();
-    if (live && d.at) { H.dps.push([d.at, st.vout, st.iout, st.pout]); if (H.dps.length > MAXROWS) H.dps.splice(0, H.dps.length - MAXROWS); }
-    renderPresets(); renderProt();
+    if (!replay && live && d.at) { H.dps.push([d.at, st.vout, st.iout, st.pout]); if (H.dps.length > MAXROWS) H.dps.splice(0, H.dps.length - MAXROWS); }
     $('dAh').textContent = live && st.ah != null ? (st.ah < 1 ? BJ.fmt(st.ah * 1000, 1) + ' mAh' : BJ.fmt(st.ah, 3) + ' Ah') : '—';
     $('dWh').textContent = live && st.wh != null ? BJ.fmt(st.wh, 3) + ' Wh' : '—';
     $('meterBtn').textContent = st.metering ? 'Stop' : 'Start (reset)';
@@ -105,19 +111,24 @@
 
   // ---------------- output
   $('onBtn').onclick = async () => {
+    if (!live || preparing) return;
+    const version = linkVersion;
+    $('onBtn').disabled = preparing = true;
     const r = await BJ.api('/api/dps/prepare_on', {});
+    preparing = false; $('onBtn').disabled = !live;
+    if (version !== linkVersion) return;
     if (!r.ok) { BJ.setMsg($('dpsMsg'), r); return; }
     const s = r.status;
     $('cV').textContent = BJ.fmt(s.vset, 2); $('cI').textContent = BJ.fmt(s.iset, 3);
-    $('cMeta').innerHTML = `${s.emulator ? 'EMULATOR' : '<span style="color:#ff8d8f">REAL SUPPLY</span> ' + BJ.esc(s.port)} · OVP ${s.ovp} V · OCP ${s.ocp} A · OPP ${s.opp ?? '—'} W · protection ${BJ.esc(s.protection)}`;
+    $('cMeta').innerHTML = `${s.emulator ? 'EMULATOR' : '<span style="color:#ff8d8f">REAL SUPPLY</span> ' + BJ.esc(s.port)} · OVP ${BJ.esc(s.ovp)} V · OCP ${BJ.esc(s.ocp)} A · OPP ${BJ.esc(s.opp ?? '—')} W · protection ${BJ.esc(s.protection)}`;
     const dlg = $('onDlg'); dlg.returnValue = ''; dlg.showModal(); $('cCancel').focus();
     dlg.onclose = async () => {
-      if (dlg.returnValue !== 'ok') { $('dpsMsg').className = 'msg'; $('dpsMsg').textContent = 'ON cancelled'; return; }
+      if (dlg.returnValue !== 'ok' || version !== linkVersion) { $('dpsMsg').className = 'msg'; $('dpsMsg').textContent = 'ON cancelled'; return; }
       const r2 = await BJ.api('/api/dps/on', { token: r.token });
       BJ.setMsg($('dpsMsg'), r2, r2.ok ? `ON at ${r2.vset} V / ${r2.iset} A (read back)` : undefined);
     };
   };
-  $('offBtn').onclick = async () => { const r = await BJ.api('/api/dps/off', {}); BJ.setMsg($('dpsMsg'), r, 'output OFF'); };
+  $('offBtn').onclick = async () => { linkVersion++; const r = await BJ.api('/api/dps/off', {}); BJ.setMsg($('dpsMsg'), r, 'output OFF'); };
 
   // ---------------- presets
   function renderPresets() {
@@ -144,7 +155,7 @@
   function renderProt() {
     const tbl = $('protTbl');
     if (!tbl.dataset.built) {
-      tbl.innerHTML = PROT.map(([k, n, u, hi]) => `<tr><td>${n}</td><td class="cur" id="pc-${k}">—</td><td><input id="pi-${k}" type="number" step="any" min="0" max="${hi}" placeholder="≤ ${hi}"> ${u}</td><td><button class="btn sm" data-prot="${k}">Write</button></td></tr>`).join('');
+      tbl.innerHTML = PROT.map(([k, n, u, hi]) => `<tr><td>${n}</td><td class="cur" id="pc-${k}">—</td><td><input id="pi-${k}" aria-label="${n} (${u})" type="number" step="any" min="0" max="${hi}" placeholder="≤ ${hi}"> ${u}</td><td><button class="btn sm" data-prot="${k}">Write</button></td></tr>`).join('');
       tbl.dataset.built = 1;
     }
     PROT.forEach(([k, , u, , dec]) => { $(`pc-${k}`).textContent = live && st[k] != null ? `${BJ.fmt(st[k], dec)} ${u}` : '—'; });
@@ -157,7 +168,7 @@
     BJ.setMsg($('dpsMsg'), r, `${k.toUpperCase()} written`);
     if (r.ok) $(`pi-${k}`).value = '';
   });
-  $('meterBtn').onclick = async () => { const r = await BJ.api('/api/dps/metering', { on: !st.metering }); BJ.setMsg($('dpsMsg'), r, st.metering ? 'counter stopped' : 'counter started'); };
+  $('meterBtn').onclick = async () => { const on = !st.metering; const r = await BJ.api('/api/dps/metering', { on }); BJ.setMsg($('dpsMsg'), r, on ? 'counter started' : 'counter stopped'); };
   [['inBright', 'brightness'], ['inVol', 'volume']].forEach(([id, what]) => $(id).addEventListener('change', async () => {
     const r = await BJ.api('/api/dps/device', { what, value: parseInt($(id).value, 10) }); BJ.setMsg($('dpsMsg'), r, `${what} set`);
   }));

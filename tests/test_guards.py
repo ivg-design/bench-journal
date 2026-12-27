@@ -20,9 +20,22 @@ def test_guard_i_always_refused():
 
 
 def test_range_negative_nan_inf():
-    for bad in (-0.01, float("nan"), float("inf"), "x"):
+    for bad in (-0.01, float("nan"), float("inf"), "x", True, False, 10**400):
         assert g.check_setpoints(bad, None)[0] == "range"
         assert g.check_setpoints(None, bad)[0] == "range"
+    assert g.check_setpoints(math.nextafter(20, math.inf), None)[0] == "guard_v"
+    assert g.check_setpoints(None, math.nextafter(5.1, math.inf))[0] == "guard_i"
+
+
+def test_invalid_numeric_settings_and_missing_confirmation():
+    for bad in (math.nan, math.inf, 10**400, True, 1.25):
+        assert g.check_preset(bad, 5, 1)[0] == "bad_request"
+        assert g.check_device("brightness", bad)[0] == "bad_request"
+    assert g.check_protect("ovp", 1e-100)[0] == "range"
+    for bad in (None, "", math.nan, False, "5", 10**400):
+        assert g.check_on_readback({"vset": bad, "iset": 1, "protection": "OK"})[0] == "no_readback"
+    assert g.check_on_readback({"vset": 5, "iset": 1})[0] == "no_readback"
+    assert g.check_protect_sanity("ocp", 1, {"output": "RUN", "iset": None})[0] == "no_readback"
 
 
 def test_protect_ranges():

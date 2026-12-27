@@ -2,6 +2,7 @@
 'use strict';
 (function () {
   BJ.S.events = [];
+  let revision = 0;
 // ------------------------------------------------------------------ timeline
 const TYPE = {
   session_start: 'session', session_stop: 'session', note: 'note', marker: 'marker', dps_set: 'DPS set', dps_on: 'DPS ON', dps_off: 'DPS OFF',
@@ -27,18 +28,19 @@ function evText(e) {
   }
 }
 function addEvent(e, live) {
-  if (!BJ.S.session && e.type !== 'session_stop') return;
+  if (!BJ.S.session || (e.session_id && e.session_id !== BJ.S.session.id)) return;
+  if (e.seq != null && e.seq <= BJ.S.events.at(-1)?.seq) return;
   BJ.S.events.push(e);
   const li = document.createElement('li');
   const cls = { note: 'note', marker: 'marker', dps_refused: 'bad', o2_refused: 'bad', dps_on: 'on', checklist: 'ck', snapshot: 'media', o2_capture: 'media', rec_stop: 'media', rec_start: 'media', chart_marker: 'mk', overlay: 'media', calibration: 'media', chart_export: 'media' }[e.type] || '';
   const agent = e.source && e.source.startsWith('api:');
   if (e.type === 'checklist' && /→ fail/.test(e.text || '')) li.className = 'bad'; else li.className = cls + (agent && (e.type === 'overlay' || e.type === 'chart_marker') ? ' agent' : '');
   li.innerHTML = `<span class="tt" title="${BJ.esc(e.t)}">${BJ.hms(e.t_rel)}</span><span class="ty">${BJ.esc(TYPE[e.type] || e.type)}</span><span class="tx">${BJ.esc(evText(e))}</span>` + (e.source && e.source !== 'ui' ? `<span class="by">${BJ.esc(e.source)}</span>` : '');
-  const img = e.type === 'snapshot' ? e.data?.file : e.type === 'o2_capture' ? e.data?.png : e.type === 'chart_export' ? e.data?.png : null;
-  if (img && BJ.fileUrl(img)) { const im = document.createElement('img'); im.src = BJ.fileUrl(img); im.loading = 'lazy'; li.appendChild(im); }
+  const img = ['snapshot', 'composite'].includes(e.type) ? e.data?.file : e.type === 'o2_capture' ? e.data?.png : e.type === 'chart_export' ? e.data?.png : null;
+  if (img && BJ.fileUrl(img)) { const im = document.createElement('img'); im.alt = `${TYPE[e.type] || e.type} at ${BJ.hms(e.t_rel)}`; im.src = BJ.fileUrl(img); im.loading = 'lazy'; li.appendChild(im); }
   $('timeline').prepend(li);
   $('tlCount').textContent = BJ.S.events.length;
-  if (live && BJ.S.session) { BJ.S.session.counts = BJ.S.session.counts || {}; BJ.S.session.counts.events = (BJ.S.session.counts.events || 0) + 1; }
+  if (live && BJ.S.session) { BJ.S.session.counts = BJ.S.session.counts || {}; BJ.S.session.counts.events = e.seq ?? ((BJ.S.session.counts.events || 0) + 1); }
   if (live && e.type === 'note' && e.source && e.source.startsWith('api')) BJ.toast(`Note from ${e.source.slice(4) || 'agent'}: ${e.text}`);
 }
 $('noteBtn').onclick = async () => {
@@ -52,23 +54,29 @@ $('markBtn').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ checklist
-async function loadChecklist() {
+async function loadChecklist(version) {
+  const before = BJ.S.ckState;
   const r = await BJ.api('/api/checklist', undefined, 'GET');
-  if (!r.ok) return;
-  BJ.S.ckDef = r.definition; BJ.S.ckState = r.state;
-  renderChecklist(true);
+  if (!r.ok || version !== revision || r.session !== (BJ.S.session?.id ?? null)) return;
+  BJ.S.ckDef = r.definition;
+  if (BJ.S.ckState === before) BJ.S.ckState = r.state; // a live update may already be newer
+  renderChecklist();
 }
 const READ_LABEL = { dmm: '2C23T DMM', 'dps.vout': 'DPS Vout', 'dps.iout': 'DPS Iout', 'dps.vset': 'DPS Vset', 'dps.iset': 'DPS Iset', 'dps.vin': 'DPS Vin' };
 function expectStr(c) {
   const u = c.unit === 'count' ? '' : ' ' + c.unit;
-  if (c.min != null && c.max != null) return `${c.min}–${c.max}${u}`;
-  if (c.max != null) return `≤ ${c.max}${u}`;
-  if (c.min != null) return `≥ ${c.min}${u}`;
+  if (c.min != null && c.max != null && !c.exclusive_min && !c.exclusive_max) {
+    return c.min === c.max ? `${c.min}${u}` : `${c.min}–${c.max}${u}`;
+  }
+  const bounds = [];
+  if (c.min != null) bounds.push(`${c.exclusive_min ? '>' : '≥'} ${c.min}${u}`);
+  if (c.max != null) bounds.push(`${c.exclusive_max ? '<' : '≤'} ${c.max}${u}`);
+  if (bounds.length) return bounds.join(' and ');
   if (c.nominal != null) return `≈ ${c.nominal}${u}`;
   return 'record';
 }
 const openSteps = new Set(JSON.parse(localStorage.getItem('bj.ckopen') || '[]'));
-const openSecs = new Set(JSON.parse(localStorage.getItem('bj.cksec') || '["assembly","supply"]'));
+const openSecs = new Set(JSON.parse(localStorage.getItem('bj.cksec') || '["pre","power"]'));
 function renderChecklist() {
   const def = BJ.S.ckDef; if (!def) return;
   const st = (BJ.S.ckState && BJ.S.ckState.steps) || {};
@@ -84,6 +92,7 @@ function renderChecklist() {
     let sDone = 0;
     const steps = sec.steps.map((s) => {
       total++; const ss = st[s.id] || {}; if (ss.done) { done++; sDone++; } if (ss.verdict === 'fail') fails++;
+      const sid = BJ.esc(s.id);
       const doc = def.sources[s.source.doc];
       const srcLabel = `${doc.path.split('/').slice(-1)[0]}:${s.source.lines}`;
       const readings = ss.checks || {};
@@ -101,25 +110,26 @@ function renderChecklist() {
               <td class="exp"><b>${BJ.esc(expectStr(c))}</b><br>${BJ.esc(c.expect_text || '')}${c.relative_to ? ` (relative to ${BJ.esc(c.relative_to)})` : ''}</td>
               <td class="val ${r ? (r.verdict || 'rec') : ''}">${r ? `${BJ.sig(r.value, 5)} ${BJ.esc(c.unit)} ${r.verdict ? '· ' + r.verdict.toUpperCase() : ''}<small>${c.relative_to && r.compared != null ? 'Δ ' + BJ.sig(r.compared, 4) + ' ' + BJ.esc(c.unit) + ' · ' : ''}${BJ.esc(r.origin.source)}${r.origin.emulator ? ' (emulator)' : ''}</small>` : '—'}</td>
               <td><div class="manual">
-                ${c.reading ? `<button class="btn take" data-take="${s.id}|${c.id}" title="record the live ${READ_LABEL[c.reading]} value">Take reading · ${READ_LABEL[c.reading]}</button>` : ''}
-                <input id="mv-${s.id}-${c.id}" type="number" step="any" placeholder="${BJ.esc(c.unit)}"><button class="btn" data-manual="${s.id}|${c.id}">Save</button>
+                ${c.reading ? `<button class="btn take" data-take="${BJ.esc(c.id)}" title="record the live ${READ_LABEL[c.reading]} value">Take reading · ${READ_LABEL[c.reading]}</button>` : ''}
+                <input id="mv-${sid}-${BJ.esc(c.id)}" aria-label="${sid} ${BJ.esc(c.label)} (${BJ.esc(c.unit)})" type="number" step="any" placeholder="${BJ.esc(c.unit)}"><button class="btn" data-manual="${BJ.esc(c.id)}">Save</button>
               </div></td></tr>`; }).join('')}</table>` : ''}
-          <div class="step-note"><input id="note-${s.id}" placeholder="note for ${s.id} (↩ to save)" value="${BJ.esc(ss.note || '')}" data-note="${s.id}"></div>
+          <div class="step-note"><input id="note-${sid}" aria-label="Note for ${sid}" placeholder="note for ${sid} (↩ to save)" value="${BJ.esc(ss.note || '')}" data-note="${sid}"></div>
         </div>`;
-      return `<div class="step ${ss.done ? 'done' : ''}" data-step="${s.id}">
+      return `<div class="step ${ss.done ? 'done' : ''}" data-step="${sid}">
         <div class="step-row">
-          <input type="checkbox" data-done="${s.id}" ${ss.done ? 'checked' : ''} title="ticked = done">
+          <input type="checkbox" data-done="${sid}" aria-label="Mark ${sid} done" ${ss.done ? 'checked' : ''} title="ticked = done">
           <span class="step-id">${BJ.esc(s.id)}</span>
-          <span class="step-title" data-open="${s.id}">${BJ.esc(s.title)} ${badges}</span>
+          <span class="step-title" data-open="${sid}" role="button" tabindex="0" aria-expanded="${isOpen}">${BJ.esc(s.title)} ${badges}</span>
           <span class="src" title="${BJ.esc(doc.path)} — ${BJ.esc(doc.section)}${s.source.ref ? ', ' + BJ.esc(s.source.ref) : ''}">${BJ.esc(srcLabel)}</span>
-          <span class="verd">${['pass', 'fail', 'skip'].map((v) => `<button class="${v} ${ss.verdict === v ? 'on' : ''}" data-verdict="${s.id}|${v}">${v}</button>`).join('')}</span>
+          <span class="verd">${['pass', 'fail', 'skip'].map((v) => `<button class="${v} ${ss.verdict === v ? 'on' : ''}" data-verdict="${v}">${v}</button>`).join('')}</span>
         </div>${body}</div>`;
     }).join('');
-    return `<details class="ck-sec" data-sec="${sec.id}" ${openSecs.has(sec.id) ? 'open' : ''}><summary>${BJ.esc(sec.title)} ${src.untested ? '<span class="untested">UNTESTED ON HARDWARE</span>' : ''}<span class="secprog">${sDone}/${sec.steps.length}</span></summary>
+    return `<details class="ck-sec" data-sec="${BJ.esc(sec.id)}" ${openSecs.has(sec.id) ? 'open' : ''}><summary>${BJ.esc(sec.title)} ${src.untested ? '<span class="untested">UNTESTED ON HARDWARE</span>' : ''}<span class="secprog">${sDone}/${sec.steps.length}</span></summary>
       ${sec.preamble ? `<div class="ck-pre">${BJ.esc(sec.preamble.text)} <span class="src" title="${BJ.esc(src.path)}">${BJ.esc(src.path.split('/').pop())}:${BJ.esc(sec.preamble.source.lines)}</span></div>` : ''}
       ${steps}</details>`;
   }).join('');
   $('ckBody').innerHTML = html;
+  if (!has) $('ckBody').querySelectorAll('input,button:not([data-copy])').forEach((el) => { el.disabled = true; });
   $('ckProgress').textContent = `${done}/${total} done${fails ? ` · ${fails} fail` : ''}`;
   $('ckProgress').className = 'badge' + (fails ? ' real' : done === total ? ' ok' : '');
   for (const [id, v] of Object.entries(typed)) if ($(id)) $(id).value = v;
@@ -133,34 +143,53 @@ $('ckBody').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-open],[data-verdict],[data-take],[data-manual],[data-copy],[data-done]'); if (!t) return;
   if (t.dataset.copy) { BJ.copy(t.dataset.copy, t); return; }
   if (t.dataset.open) { const id = t.dataset.open; openSteps.has(id) ? openSteps.delete(id) : openSteps.add(id); localStorage.setItem('bj.ckopen', JSON.stringify([...openSteps])); renderChecklist(); return; }
-  if (!BJ.S.session) { BJ.toast('Start a session first: the checklist is recorded into it', true); if (t.dataset.done) t.checked = false; return; }
-  if (t.dataset.done) { const r = await BJ.api('/api/checklist/step', { step: t.dataset.done, done: t.checked }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); return; }
+  if (!BJ.S.session || !BJ.S.ckState) { BJ.toast(BJ.S.session ? 'Waiting for the checklist' : 'Start a session first: the checklist is recorded into it', true); if (t.dataset.done) t.checked = false; return; }
+  const step = t.closest('[data-step]').dataset.step;
+  if (t.dataset.done) { const r = await BJ.api('/api/checklist/step', { step, done: t.checked }); if (!r.ok) { t.checked = !t.checked; BJ.toast(`${r.error}: ${r.message}`, true); } return; }
   if (t.dataset.verdict) {
-    const [step, v] = t.dataset.verdict.split('|'); const cur = ((BJ.S.ckState.steps || {})[step] || {}).verdict;
+    const v = t.dataset.verdict; const cur = ((BJ.S.ckState.steps || {})[step] || {}).verdict;
     const r = await BJ.api('/api/checklist/step', { step, verdict: cur === v ? null : v }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); return;
   }
   if (t.dataset.take) {
-    const [step, check] = t.dataset.take.split('|');
+    const check = t.dataset.take;
     const r = await BJ.api('/api/checklist/reading', { step, check, source: 'live' });
     if (!r.ok) BJ.toast(`${step} ${check}: ${r.message}`, true); return;
   }
   if (t.dataset.manual) {
-    const [step, check] = t.dataset.manual.split('|'); const inp = $(`mv-${step}-${check}`);
+    const check = t.dataset.manual; const inp = t.previousElementSibling;
     if (inp.value === '') { inp.focus(); return; }
     const r = await BJ.api('/api/checklist/reading', { step, check, source: 'manual', value: Number(inp.value) });
     if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true);
   }
 });
 $('ckBody').addEventListener('keydown', async (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.open) {
+    e.preventDefault();
+    const id = e.target.dataset.open;
+    e.target.click();
+    Array.from($('ckBody').querySelectorAll('[data-open]')).find((el) => el.dataset.open === id)?.focus();
+    return;
+  }
   if (e.key === 'Enter' && e.target.dataset.note) { e.preventDefault(); const r = await BJ.api('/api/checklist/step', { step: e.target.dataset.note, note: e.target.value }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); else BJ.toast(`Note saved for ${e.target.dataset.note}`); }
 });
 
   BJ.on('event', (d) => addEvent(d.event, true));
   BJ.on('checklist', (d) => { BJ.S.ckState = d.state; renderChecklist(); });
-  BJ.on('session', async ({ session }) => {
-    BJ.S.events = []; $('timeline').innerHTML = ''; $('tlCount').textContent = '0';
-    if (session) { const r = await BJ.api('/api/events?limit=400', undefined, 'GET'); (r.events || []).forEach((e) => addEvent(e, false)); }
-    await loadChecklist();
+  function resetEvents() { BJ.S.events = []; $('timeline').replaceChildren(); $('tlCount').textContent = '0'; }
+  BJ.on('session', async ({ session, changed }) => {
+    const version = ++revision;
+    if (changed) {
+      resetEvents();
+      BJ.S.ckState = null; $('ckBody').replaceChildren(); renderChecklist();
+    }
+    loadChecklist(version);
+    if (!session) return;
+    const start = BJ.S.events.length;
+    const r = await BJ.api('/api/events?limit=400', undefined, 'GET');
+    if (!r.ok || version !== revision || r.session !== session.id) return;
+    // Live events may have been delivered while the history was in flight.
+    const incoming = BJ.S.events.slice(start);
+    resetEvents();
+    for (const e of r.events.concat(incoming)) addEvent(e, false);
   });
-  loadChecklist();
 })();

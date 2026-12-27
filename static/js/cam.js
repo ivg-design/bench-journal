@@ -7,7 +7,7 @@
   const COLORS = { attention: '#ff3b6b', amber: '#f2b84b', cyan: '#52c1d8', green: '#7fd492', white: '#f4f6f8', violet: '#b9a2ff' };
   const AGENT_COLORS = ['#ff3b6b', '#52c1d8', '#b9a2ff', '#7fd492', '#fd9a5b'];
   const authorColor = (a) => (a === BJ.S.userName ? '#f2b84b' : AGENT_COLORS[[...String(a)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AGENT_COLORS.length]);
-  let stream = null, recorder = null, recInfo = null, frozen = null, tool = 'select';
+  let stream = null, recorder = null, recInfo = null, frozen = null, tool = 'select', camGeneration = 0;
   const T = { zoom: 1, panX: 0, panY: 0, rot: 0, flipH: false, flipV: false };
   BJ.ov = { items: [], frame: {}, calibration: null, calibration_warning: null, calibrations: [], active_calibration: null };
   const selSet = new Set();
@@ -64,7 +64,7 @@
       if (kind === 'ellipse') {
         const rx = Math.abs(q[1][0] - q[0][0]), ry = Math.abs(q[1][1] - q[0][1]);
         Object.assign(out, { rx_px: rx, ry_px: ry, dx_mm: null, dy_mm: null });
-        if (A) { const sx = vlen(toMm([1, 0])), sy = vlen(toMm([0, 1])); out.dx_mm = 2 * rx * sx; out.dy_mm = 2 * ry * sy; const ux = unc(out.dx_mm, [2 * sx]), uy = unc(out.dy_mm, [2 * sy]); Object.assign(out, { uncertainty_mm: Math.max(ux, uy) }); }
+        if (A) { const sx = vlen(toMm([1, 0])), sy = vlen(toMm([0, 1])); out.dx_mm = 2 * rx * sx; out.dy_mm = 2 * ry * sy; const ux = unc(out.dx_mm, [2 * sx]), uy = unc(out.dy_mm, [2 * sy]); Object.assign(out, { uncertainty_dx_mm: ux, uncertainty_dy_mm: uy, uncertainty_mm: Math.max(ux, uy) }); }
         return out;
       }
       if (kind === 'angle' && pts.length >= 3) {
@@ -109,14 +109,19 @@
   };
   // the calibration to measure with in this window: the server's resolved one, and only while this window's image
   // has the size it was made for (the browser can see a resolution change before the server does)
-  const calCur = () => { const c = BJ.ov.calibration; return c && c.w === imgW() && c.h === imgH() ? c : null; };
-  // scale bar only where one length per px is true everywhere (scale model, no lens distortion)
-  const calPxmm = () => { const c = calCur(); return mirrored(c) ? c.px_per_mm : null; };
+  const localFrame = (fr) => !!(fr && stream && fr.w === imgW() && fr.h === imgH()
+    && (!fr.camera || fr.camera === stream.getVideoTracks()[0]?.label));
+  const calCur = () => localFrame(BJ.ov.calibration) ? BJ.ov.calibration : null;
+  // A horizontal bar tracks the image Y axis after a quarter-turn. Snapshots use native orientation.
+  BJ.camMath.barPxMm = (c, rotation = 0) => mirrored(c) ? 1 / (rotation % 180 ? c.model.mm_per_px_y : c.model.mm_per_px_x) : null;
 
   // ------------------------------------------------------------------ camera
+  const cameraWindow = !BJ.solo || BJ.solo === 'cam';
   async function listCams(selectId) {
-    if (!navigator.mediaDevices) return [];
-    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    if (!cameraWindow || !navigator.mediaDevices) return [];
+    let devs;
+    try { devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'); }
+    catch (e) { $('camMsg').textContent = 'Could not list cameras: ' + e.message; return []; }
     const s = $('camSel'); const keep = selectId || s.value || localStorage.getItem('bj.cam') || '';
     const seen = {};
     s.innerHTML = '<option value="">— camera —</option>' + devs.map((d, k) => { const l = d.label || 'Camera ' + (k + 1); seen[l] = (seen[l] || 0) + 1; return `<option value="${BJ.esc(d.deviceId)}">${BJ.esc(l)}${seen[l] > 1 ? ' (' + seen[l] + ')' : ''}</option>`; }).join('');
@@ -126,36 +131,54 @@
   }
   let camError = null;
   async function startCam() {
+    if (!cameraWindow) return;
     if (BJ.popped('cam')) { BJ.toast('The microscope is open in its own window', true); return; }
     stopCam(true);
+    const generation = camGeneration;
     const id = $('camSel').value, res = $('camRes').value;
     const c = { width: { ideal: 1920 }, height: { ideal: 1080 } };
     if (res) { const [w, h] = res.split('x').map(Number); c.width = { ideal: w }; c.height = { ideal: h }; }
     if (id) c.deviceId = { exact: id };
     $('camNote').textContent = 'Opening camera…'; $('camNote').hidden = false;
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: c, audio: false }); camError = null; }
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({ video: c, audio: false });
+      if (generation !== camGeneration || BJ.popped('cam')) { next.getTracks().forEach((t) => t.stop()); return; }
+      stream = next; camError = null;
+    }
     catch (e) {
+      if (generation !== camGeneration) return;
       stream = null; camError = `${e.name}: ${e.message}`;
       const denied = e.name === 'NotAllowedError' || e.name === 'SecurityError';
       $('camNote').textContent = denied ? 'Camera permission denied. Allow it in System Settings › Privacy › Camera, then press Start.' : `Camera error: ${camError}`;
       $('camBadge').textContent = denied ? 'denied' : 'error'; $('camBadge').className = 'badge real';
       announce(); return;
     }
-    video.srcObject = stream; await video.play().catch(() => {});
+    video.srcObject = stream;
+    try { await video.play(); }
+    catch (e) {
+      if (generation !== camGeneration) return;
+      stopCam(true); camError = e.message; $('camNote').textContent = `Camera playback failed: ${camError}`;
+      return;
+    }
+    if (generation !== camGeneration) return;
     const tr = stream.getVideoTracks()[0]; const s = tr.getSettings();
     localStorage.setItem('bj.cam', s.deviceId || id); localStorage.setItem('bj.camOn', '1');
-    await listCams(s.deviceId);
+    await listCams(s.deviceId).catch(() => {});
+    if (generation !== camGeneration) return;
     $('camNote').hidden = true;
     $('camBadge').textContent = `${video.videoWidth || s.width}×${video.videoHeight || s.height}`; $('camBadge').className = 'badge ok';
     $('snapBtn').disabled = false; $('recBtn').disabled = false; $('camStart').textContent = 'Restart';
     $('camMsg').textContent = tr.label;
-    tr.onended = () => { $('camMsg').textContent = 'camera disconnected'; stopCam(); };
-    setTimeout(announce, 300);
+    tr.onended = () => { if (generation === camGeneration) { $('camMsg').textContent = 'camera disconnected'; stopCam(); } };
+    announce();
   }
   function stopCam(quiet) {
-    if (recorder) recorder.stop();
+    camGeneration++;
+    if (recorder || recStarting) recStop();
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null; video.srcObject = null; frozen = null;
+    $('freezeBtn').classList.remove('on'); $('camStart').textContent = 'Start';
+    cancelGesture(); clearPicks();
     $('snapBtn').disabled = true; $('recBtn').disabled = true; $('camBadge').textContent = 'off'; $('camBadge').className = 'badge';
     if (!quiet) { $('camNote').hidden = false; $('camNote').textContent = 'Camera stopped.'; localStorage.removeItem('bj.camOn'); }
     announce();
@@ -174,17 +197,22 @@
   $('camSel').onchange = () => { if (stream) startCam(); };
   $('camRes').onchange = () => { if (stream) startCam(); };
   navigator.mediaDevices && navigator.mediaDevices.addEventListener && navigator.mediaDevices.addEventListener('devicechange', () => listCams());
-  BJ.on('camera_request', (d) => (d.action === 'start' ? startCam() : stopCam()));
+  BJ.on('camera_request', (d) => cameraWindow && (d.action === 'start' ? startCam() : stopCam()));
 
   // pop-out: one camera stream per window
   BJ.on('state', () => {
+    if (!cameraWindow) return;
     if (BJ.popped('cam')) {
       if (stream) { stopCam(true); }
       $('camNote').hidden = false;
       $('camNote').innerHTML = 'The microscope is open in its own window. ' + (BJ.tauri ? '<button class="btn sm" id="camBack">Bring it back</button>' : '');
-      const b = $('camBack'); if (b) b.onclick = () => window.__TAURI__.core.invoke('close_popout', { panel: 'cam' }).then(() => setTimeout(startCam, 600));
+      const b = $('camBack'); if (b) b.onclick = () => window.__TAURI__.core.invoke('close_popout', { panel: 'cam' }).catch((e) => BJ.toast(String(e), true));
       BJ.camWasPopped = true;
-    } else if (BJ.camWasPopped) { BJ.camWasPopped = false; if (localStorage.getItem('bj.camOn')) setTimeout(startCam, 400); else $('camNote').textContent = 'Press Start.'; }
+    } else if (BJ.camWasPopped) {
+      BJ.camWasPopped = false;
+      if (QS.get('autocam') !== '0' && localStorage.getItem('bj.camOn') === '1') setTimeout(startCam, 400);
+      else $('camNote').textContent = 'Press Start.';
+    }
   });
 
   // ------------------------------------------------------------------ render loop
@@ -218,6 +246,7 @@
   // measurement text of an overlay: mirrored here for scale models (live while drawing/dragging); for plane /
   // distortion models the server's value, or "px …" (pending) while the shape is being edited
   function measureText(o, live, w0, h0, withU) {
+    if (!imgW() && !w0) return (withU && o.measure_text_u) || o.measure_text || '';
     // measure_warning: drawn on another camera / aspect ratio (server decides): px only, never mm
     const m = BJ.camMath.measure(o.kind, o.points, imgW() || w0, imgH() || h0, o.measure_warning ? null : calCur());
     if (m.pending && !live && o.measure_text && o.measured_with) return withU && o.measure_text_u ? o.measure_text_u : o.measure_text;
@@ -302,15 +331,21 @@
     drawCalLayer(octx, toScreen, dpr);
     if (drawing) drawShape(octx, drawing, toScreen, dpr, { static: true, live: true });
     if (box) { octx.save(); octx.strokeStyle = '#e3a03a'; octx.setLineDash([4 * dpr, 3 * dpr]); octx.lineWidth = dpr; octx.fillStyle = 'rgba(227,160,58,0.08)'; const [a, b] = [box.start, box.end]; octx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]); octx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]); octx.restore(); }
-    const pxmm = calPxmm(); if (pxmm) scaleBar(octx, pxmm * sc, dpr, 18 * dpr, ov.height - 18 * dpr);
+    const pxmm = BJ.camMath.barPxMm(calCur(), T.rot); if (pxmm) scaleBar(octx, pxmm * sc, dpr, 18 * dpr, ov.height - 18 * dpr);
     drawLoupe(dpr);
     $('camView2').textContent = `${w}×${h} · zoom ${T.zoom.toFixed(1)}×${T.rot ? ' · ' + T.rot + '°' : ''}${T.flipH ? ' · ↔' : ''}${T.flipV ? ' · ↕' : ''}${frozen ? ' · FROZEN' : ''}`;
   }
 
   // ------------------------------------------------------------------ overlays from the server
   BJ.on('overlays', (d) => {
+    const prev = BJ.ov.frame || {}, next = d.frame || {};
+    if (prev.w && (prev.w !== next.w || prev.h !== next.h || prev.camera !== next.camera)) {
+      cancelGesture(); clearPicks();
+    } else if (BJ.ov.active_calibration !== d.active_calibration) invalidateCheck();
     BJ.ov = d; if (sel && !d.items.find((o) => o.id === sel)) sel = null;
+    for (const id of selSet) if (!d.items.some((o) => o.id === id)) selSet.delete(id);
     renderCal(); renderList();
+    if (panelOpen()) renderPanel();
     const authors = [...new Set(d.items.map((o) => o.author))];
     $('ovLegend').innerHTML = authors.length > 1 || authors.some((a) => a !== BJ.S.userName) ? authors.map((a) => `<span><i style="background:${authorColor(a)}"></i>${BJ.esc(a)}</span>`).join('') : '';
   });
@@ -319,7 +354,9 @@
   const ageText = (c) => { const d = (Date.now() / 1000 - (c.created_ts || Date.now() / 1000)) / 86400; return d < 1 / 24 ? 'new' : d < 1 ? `${Math.round(d * 24)} h` : `${Math.round(d)} d`; };
   const FLAG_TXT = { rough: 'rough', rms_high: 'poor fit', old: 'old', incompatible: 'other camera/res' };
   function renderCal() {
-    const c = BJ.ov.calibration, w = BJ.ov.calibration_warning;
+    const other = imgW() && BJ.ov.frame?.w && !localFrame(BJ.ov.frame);
+    const c = other ? null : BJ.ov.calibration;
+    const w = other ? 'Another camera or resolution is active. Sizes are in px.' : BJ.ov.calibration_warning;
     const chip = $('calChip');
     if (c) {
       const fl = c.flags || [];
@@ -410,12 +447,13 @@
   const userName = () => BJ.S.userName || 'user';
   const undoStack = [], redoStack = [], MAX_UNDO = 100;
   const restoreBody = (o) => ({ id: o.id, kind: o.kind, points: o.points, units: 'norm', color: o.color, stroke: o.stroke, label: o.label, text: o.text,
-    number: o.number, closed: o.closed, locked: !!o.locked, visible: o.visible !== false, restore_author: o.author, log: false });
+    number: o.number, closed: o.closed, locked: !!o.locked, visible: o.visible !== false, blink: !!o.blink,
+    ttl: o.expires ? o.expires - Date.now() / 1000 : undefined, restore_frame: o.frame, restore_author: o.author, log: false });
   const del = (id, force) => fetch(`/api/scope/overlays/${id}${force ? '?force=1' : ''}`, { method: 'DELETE', headers: { 'X-Bench-UI': '1' } }).then((r) => r.json());
   async function run(op, dir) {   // dir: 'do' | 'undo'
     const t = dir === 'undo' ? { add: 'del', del: 'add', patch: 'patch' }[op.type] : op.type;
-    if (t === 'add') for (const o of op.ovs) { const r = await BJ.api('/api/scope/overlays', restoreBody(o)); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); }
-    if (t === 'del') for (const o of op.ovs) await del(o.id, true);
+    if (t === 'add') for (const o of op.ovs) { const body = restoreBody(o); if (body.ttl <= 0) continue; const r = await BJ.api('/api/scope/overlays', body); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); }
+    if (t === 'del') for (const o of op.ovs) await del(o.id);
     if (t === 'patch') await BJ.api(`/api/scope/overlays/${op.id}`, { ...(dir === 'undo' ? op.before : op.after), units: 'norm', log: true }, 'PATCH');
   }
   function record(op) { undoStack.push(op); if (undoStack.length > MAX_UNDO) undoStack.shift(); redoStack.length = 0; }
@@ -439,12 +477,14 @@
 
   // ------------------------------------------------------------------ hit testing (≥ 8 px on thin lines; topmost first)
   function hits(x, y, toS = toScreen, tol = 9) {
+    if (!showOv) return [];
     const dpr = devicePixelRatio || 1; const lim = Math.max(8, tol) * dpr; const out = [];
     BJ.ov.items.forEach((o, idx) => {
       if (o.visible === false) return;
       const pts = o.points.map(toS); let best = Infinity, handle = null;
       pts.forEach((p, j) => { const d = Math.hypot(p[0] - x, p[1] - y); if (d < best) { best = d; handle = j; } });
-      const segs = []; for (let j = 0; j < pts.length - 1; j++) segs.push([pts[j], pts[j + 1]]);
+      const segs = [];
+      if (!['rect', 'circle', 'ellipse'].includes(o.kind)) for (let j = 0; j < pts.length - 1; j++) segs.push([pts[j], pts[j + 1]]);
       if (o.kind === 'polygon' || o.closed) segs.push([pts[pts.length - 1], pts[0]]);
       if (o.kind === 'rect') { const [a, b] = pts; const c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; for (let j = 0; j < 4; j++) segs.push([c[j], c[(j + 1) % 4]]); }
       let segBest = Infinity;
@@ -513,6 +553,11 @@
   function setTool(t) { if (t === 'calibrate' && $('calPanel').hidden) { tool = t; openCal(); } tool = t; document.querySelectorAll('#drawTools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t)); ov.classList.toggle('select', t === 'select'); ov.classList.toggle('erase', t === 'erase'); drawing = null; }
   document.querySelectorAll('#drawTools [data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
   let box = null, erasing = null;
+  function cancelGesture() {
+    box = erasing = drag = drawing = hover = null;
+    ov.classList.remove('drag'); syncPick();
+  }
+  ov.addEventListener('pointercancel', cancelGesture);
   ov.addEventListener('pointermove', (e) => {
     const [x, y] = evPt(e); hover = [x, y];
     if (drawing) { const p = toNorm(x, y); if (drawing.kind === 'angle') drawing.points[drawing.points.length - 1] = p; else drawing.points[1] = p; return; }
@@ -558,7 +603,7 @@
     if (erasing) { const list = [...erasing.values()]; erasing = null; if (list.length) removeOverlays(list, `erased ${list.length}`); return; }
     if (box) {
       const [a, b] = [box.start, box.end]; const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
-      if (x1 - x0 > 4 || y1 - y0 > 4) for (const o of BJ.ov.items) if (o.visible !== false && o.points.map(toScreen).some(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1)) selSet.add(o.id);
+      if (showOv && (x1 - x0 > 4 || y1 - y0 > 4)) for (const o of BJ.ov.items) if (o.visible !== false && o.points.map(toScreen).some(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1)) selSet.add(o.id);
       box = null; renderList(); return;
     }
     if (drag) {
@@ -682,13 +727,24 @@
   // while a calibration pick is being dragged the panel fades and lets the pointer through, so the target under it stays visible
   const syncPick = () => $('calPanel').classList.toggle('picking', !!(drawing && drawing.calibrate));
   $('cpRepeat').onclick = () => { cp.armed = true; renderPanel(); };
-  $('cpClear').onclick = () => { cp.pairs = []; cp.armed = false; cp.ruler = [null, null]; cp.run = 0; cp.check = null; calViz = null; $('cpMsg').textContent = ''; renderPanel(); };
+  function invalidateCheck() {
+    if (cp.last) $('cpMsg').textContent = '';
+    cp.last = null; $('cpFix').hidden = true;
+  }
+  function clearPicks() {
+    invalidateCheck();
+    cp.pairs = []; cp.armed = false; cp.ruler = [null, null]; cp.run = 0; cp.check = null; calViz = null;
+    $('cpMsg').textContent = '';
+    if (panelOpen()) renderPanel();
+  }
+  $('cpClear').onclick = clearPicks;
+  for (const id of ['cpTrue', 'cpTrueUnit', 'cpTol']) $(id).addEventListener('input', invalidateCheck);
   $('cpRun2').onclick = () => { cp.run = cp.run ? 0 : 1; renderPanel(); };
   function calibrate(points) {   // a line drawn with the calibrate tool
     if (!panelOpen()) openCal();
     if (cp.tab === 'two' || cp.tab === 'preset') { if (cp.armed || !cp.pairs.length) cp.pairs.push(points); else cp.pairs[cp.pairs.length - 1] = points; cp.armed = false; }
     else if (cp.tab === 'ruler') cp.ruler[cp.run] = points;
-    else if (cp.tab === 'check') cp.check = points;
+    else if (cp.tab === 'check') { invalidateCheck(); cp.check = points; }
     else BJ.toast('Grid: nothing to draw — show the whole target and press Detect');
     renderPanel();
   }
@@ -701,16 +757,23 @@
   const calDesc = (c) => `<b>${BJ.esc(c.name)}</b>: ${scaleText(c)} ± ${(c.rel_err_pct || 0).toFixed(2)} %` + ((c.flags || []).length ? ` · ${c.flags.map((f) => FLAG_TXT[f] || f).join(', ')}` : '');
   const busy = (b, on) => { b.disabled = on; b.classList.toggle('busy', on); };
   const nameOf = () => { const n = $('cpName').value.trim(); if (n) localStorage.setItem('bj.optics', n); return n || undefined; };
+  function canCalibrate() {
+    if (localFrame(BJ.ov.frame)) return true;
+    say({ ok: false, error: 'no_frame', message: 'Start this camera and wait for the live image to match the active camera.' });
+    return false;
+  }
   $('cpDetect').onclick = async () => {
+    if (!canCalibrate()) return;
     busy($('cpDetect'), true); $('cpMsg').className = 'msg'; $('cpMsg').textContent = 'detecting…';
     const r = await BJ.api('/api/scope/calibrate/grid', { pattern: $('cpPattern').value, cols: +$('cpCols').value, rows: +$('cpRows').value, pitch_mm: +$('cpPitch').value,
       model: $('cpModel').value, distortion: $('cpDist').checked, name: nameOf() });
     busy($('cpDetect'), false);
     if (!r.ok && r.points) calViz = { kind: 'grid_bad', points: r.points, until: performance.now() + 30000 };
+    if (!r.ok) return say(r);
     if (say(r, `${calDesc(r.calibration || {})}<br>${r.n_points} points · rms ${r.rms_um.toFixed(2)} µm (max ${r.max_um.toFixed(2)})`)) BJ.toast(`Calibrated: ${scaleText(r.calibration)}`);
   };
   $('cpMeasure').onclick = async () => {
-    const [a, b] = cp.ruler; if (!a) return;
+    const [a, b] = cp.ruler; if (!a || !canCalibrate()) return;
     busy($('cpMeasure'), true); $('cpMsg').className = 'msg'; $('cpMsg').textContent = 'reading the ticks…';
     const body = { p1: a[0], p2: a[1], units: 'norm', pitch_mm: +$('cpRPitch').value, band_px: +$('cpBand').value || 12, name: nameOf() };
     if (b) Object.assign(body, { p1b: b[0], p2b: b[1] });
@@ -720,7 +783,7 @@
     if (say(r, `${calDesc(r.calibration || {})}<br>${(r.runs || []).map((x, i) => `run ${i + 1}: ${x.n_ticks} ticks, spread ${x.spread_pct.toFixed(2)} %, tilt ${x.tilt_deg.toFixed(1)}°`).join('<br>')}`)) BJ.toast(`Calibrated: ${scaleText(r.calibration)}`);
   };
   $('cpSave').onclick = async () => {
-    if (!cp.pairs.length) return;
+    if (!cp.pairs.length || !canCalibrate()) return;
     const st = pairStats();
     const body = { p1: cp.pairs[0][0], p2: cp.pairs[0][1], units: 'norm', repeats: cp.pairs.slice(1).map((pp) => [pp[0], pp[1]]), snap: $('cpSnap').checked, name: nameOf() };
     if (cp.tab === 'preset') body.preset = $('cpPreset').value; else body.length_mm = st.L;
@@ -732,20 +795,24 @@
     }
   };
   $('cpCheck').onclick = async () => {
-    if (!cp.check) return;
+    const cal = calCur(), pick = cp.check;
+    if (!pick || !cal || !canCalibrate()) return;
     const t = parseFloat($('cpTrue').value); if (!(t > 0)) { BJ.toast('Type the true length', true); return; }
-    const r = await BJ.api('/api/scope/calibration/check', { p1: cp.check[0], p2: cp.check[1], units: 'norm', true_mm: $('cpTrueUnit').value === 'um' ? t / 1000 : t, tol_pct: +$('cpTol').value || 1 });
-    $('cpFix').hidden = true;
+    invalidateCheck();
+    const r = await BJ.api('/api/scope/calibration/check', { id: cal.id, p1: pick[0], p2: pick[1], units: 'norm', true_mm: $('cpTrueUnit').value === 'um' ? t / 1000 : t, tol_pct: $('cpTol').value === '' ? 1 : +$('cpTol').value });
+    if (pick !== cp.check || cal.id !== calCur()?.id) return;
     if (!r.ok) return say(r);
     cp.last = r.check;
     const k = r.check;
     $('cpMsg').className = 'msg ' + (k.pass ? 'ok' : 'bad');
     $('cpMsg').innerHTML = `<b class="${k.pass ? 'pass' : 'fail'}">${k.pass ? 'PASS' : 'FAIL'}</b> measured ${k.measured_mm.toFixed(4)} mm ± ${(k.uncertainty_mm * 1000).toFixed(1)} µm vs ${k.true_mm} mm: error ${k.error_pct >= 0 ? '+' : ''}${k.error_pct.toFixed(2)} % (tol ±${k.tol_pct} %)`
       + (k.pass ? '' : `<br>correction × ${k.correction_factor.toFixed(5)} is offered, not applied${k.within_uncertainty ? ' (the error is within the picking uncertainty: pick again first)' : ''}`);
-    if (!k.pass) { $('cpFix').hidden = false; $('cpFix').textContent = `Apply × ${k.correction_factor.toFixed(5)} (new calibration)`; }
+    if (k.can_correct ?? (!k.pass && k.correction_factor >= 0.8 && k.correction_factor <= 1.25)) {
+      $('cpFix').hidden = false; $('cpFix').textContent = `Apply × ${k.correction_factor.toFixed(5)} (new calibration)`;
+    } else if (!k.pass) $('cpMsg').textContent = `FAIL · measured ${k.measured_mm.toFixed(4)} mm vs ${k.true_mm} mm, error ${k.error_pct.toFixed(2)} %. ${k.suggestion}`;
   };
   $('cpFix').onclick = async () => {
-    const k = cp.last; if (!k) return;
+    const k = cp.last; if (!k || k.calibration_id !== calCur()?.id) return;
     if (!confirm(`Create a corrected copy of “${k.calibration_name}” with every length × ${k.correction_factor.toFixed(5)}? The original stays.`)) return;
     const r = await BJ.api('/api/scope/calibration/correct', { id: k.calibration_id, factor: k.correction_factor });
     $('cpFix').hidden = true;
@@ -820,7 +887,7 @@
   BJ.keyHandlers.push((k, e) => {
     const camActive = document.body.classList.contains('mode-focus') ? $('pCam').classList.contains('focused') : view.matches(':hover');
     if (!camActive) return false;
-    if (k === 'Escape' && (drawing || sel || selSet.size)) { drawing = null; syncPick(); sel = null; selSet.clear(); renderList(); return true; }
+    if (k === 'Escape' && (drawing || drag || box || erasing || sel || selSet.size)) { cancelGesture(); sel = null; selSet.clear(); renderList(); return true; }
     if (k === 'Escape' && panelOpen()) { closeCal(); return true; }
     if ((k === 'Delete' || k === 'Backspace') && selSet.size) { removeOverlays(BJ.ov.items.filter((o) => selSet.has(o.id))); sel = null; return true; }
     const map = { s: 'select', l: 'line', c: 'caliper', r: 'rect', o: 'circle', a: 'angle', t: 'text', k: 'calibrate', e: 'erase' };
@@ -839,14 +906,14 @@
   });
 
   // ------------------------------------------------------------------ snapshots and frames (full image resolution)
-  function renderImage(withOverlays) {
-    const src = frozen || video; const w = imgW(), h = imgH();
+  function renderImage(withOverlays, src = frozen || video) {
+    const w = imgW(), h = imgH();
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
     g.drawImage(src, 0, 0, w, h);
     if (withOverlays) {
       const s = Math.max(1, w / 1280) * 1.2;
       for (const o of BJ.ov.items) if (o.visible !== false) drawShape(g, o, (p) => [p[0] * w, p[1] * h], 1, { scale: s, static: true, w, h });
-      const pxmm = calPxmm(); if (pxmm) scaleBar(g, pxmm, 1, 24 * s, h - 24 * s, s);
+      const pxmm = BJ.camMath.barPxMm(calCur()); if (pxmm) scaleBar(g, pxmm, 1, 24 * s, h - 24 * s, s);
       const cal = calCur();
       g.font = `600 ${12 * s}px Geist Mono, monospace`; g.fillStyle = 'rgba(11,13,16,0.75)';
       const foot = cal ? `CAL ${cal.name || cal.optics} · ${scaleText(cal)} · ±${(cal.rel_err_pct || 0).toFixed(2)} % · ${w}×${h}` : `uncalibrated · ${w}×${h}`;
@@ -859,8 +926,12 @@
     if (!(stream || frozen) || !imgW()) { if (reqId) BJ.send({ type: 'snapshot_failed', id: reqId }); BJ.toast('No live camera to snapshot', true); return; }
     const fd = new FormData();
     fd.append('meta', JSON.stringify({ w: imgW(), h: imgH(), device: stream ? stream.getVideoTracks()[0].label : 'frozen', req: reqId, label }));
-    fd.append('clean', await toBlob(renderImage(false)), 'clean.png');
-    if (BJ.ov.items.length) fd.append('annotated', await toBlob(renderImage(true)), 'overlay.png');
+    // Both files depict the same instant, even if encoding takes several video frames.
+    const clean = renderImage(false), annotated = renderImage(true, clean);
+    const [raw, marked] = await Promise.all([toBlob(clean), toBlob(annotated)]);
+    if (!raw || !marked) { if (reqId) BJ.send({ type: 'snapshot_failed', id: reqId }); BJ.toast('Could not encode snapshot', true); return; }
+    fd.append('clean', raw, 'clean.png');
+    fd.append('annotated', marked, 'overlay.png');
     const r = await fetch('/api/upload/snapshot', { method: 'POST', headers: { 'X-Bench-UI': '1' }, body: fd }).then((x) => x.json());
     if (!r.ok) { BJ.toast(`${r.error}: ${r.message}`, true); return; }
     $('camMsg').textContent = (reqId ? 'agent snapshot → ' : 'snapshot → ') + r.file.split('/').pop() + (r.annotated ? ' (+ clean)' : '');
@@ -875,32 +946,64 @@
 
   // ------------------------------------------------------------------ recording (raw camera stream, chunks uploaded as they come)
   function pickMime() { const c = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']; return c.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || ''; }
-  let recTick;
-  $('recBtn').onclick = async () => {
-    if (recorder) { recorder.stop(); return; }
-    if (!stream) return;
+  let recStarting = null;
+  const recFailure = (e) => ({ ok: false, error: 'recording_failed', message: e.message || String(e) });
+  async function openRecording(input) {
     const mime = pickMime();
-    const r = await BJ.api('/api/rec/start', { mime, device: stream.getVideoTracks()[0].label });
-    if (!r.ok) { BJ.toast(`${r.error}: ${r.message}`, true); return; }
-    recInfo = { rec: r.rec, seq: 0, t0: performance.now(), chain: Promise.resolve() };
-    recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
-    recorder.ondataavailable = (e) => {
-      if (!e.data || !e.data.size) return;
-      const info = recInfo, seq = info.seq++;
-      info.chain = info.chain.then(() => fetch(`/api/rec/chunk?rec=${info.rec}&seq=${seq}`, { method: 'POST', headers: { 'X-Bench-UI': '1' }, body: e.data }).then((x) => x.json()).then((j) => { if (!j.ok) BJ.toast(`recording upload: ${j.error}`, true); }));
-    };
-    recorder.onstop = async () => {
-      const info = recInfo; recorder = null; clearInterval(recTick); await info.chain;
+    const mr = new MediaRecorder(input, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
+    const r = await BJ.api('/api/rec/start', { mime: mr.mimeType || mime, device: input.getVideoTracks()[0].label });
+    if (!r.ok) return r;
+    const info = { rec: r.rec, seq: 0, t0: performance.now(), chain: Promise.resolve(), failure: null };
+    info.closed = new Promise((resolve) => { info.resolve = resolve; });
+    recInfo = info; recorder = mr;
+    BJ.queueRecordingChunks(mr, info, recFailure);
+    mr.onerror = (e) => { info.failure = recFailure(e.error || 'Media recorder failed'); };
+    mr.onstop = async () => {
+      clearInterval(info.tick);
       const secs = (performance.now() - info.t0) / 1000;
-      const s = await BJ.api('/api/rec/stop', { rec: info.rec, seconds: secs });
+      await info.chain;
+      const saved = await BJ.api('/api/rec/stop', { rec: info.rec, seconds: secs }).catch(recFailure);
+      const s = info.failure || saved;
+      recorder = recInfo = null;
       $('recBtn').textContent = 'Record'; $('recPill').hidden = true; announce();
       $('camMsg').textContent = s.ok ? `saved ${s.file.split('/').pop()} (${secs.toFixed(0)} s, ${(s.bytes / 1e6).toFixed(1)} MB)` : `${s.error}: ${s.message}`;
+      info.resolve(s);
     };
-    recorder.start(2000); setTimeout(announce, 100);
+    try {
+      if (input !== stream || !input.active) throw new Error('Camera stopped while starting the recording');
+      mr.start(2000);
+    } catch (e) {
+      info.failure = recFailure(e);
+      await mr.onstop();
+      return info.failure;
+    }
+    announce();
     $('recBtn').textContent = 'Stop'; $('recPill').hidden = false;
-    recTick = setInterval(() => { const s = (performance.now() - recInfo.t0) / 1000; $('recTime').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; }, 500);
+    info.tick = setInterval(() => { const s = (performance.now() - info.t0) / 1000; $('recTime').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; }, 500);
+    return r;
+  }
+  async function recStart() {
+    if (recorder || recStarting) return { ok: false, error: 'busy', message: 'A microscope recording is already open' };
+    if (!stream?.active) return { ok: false, error: 'no_camera', message: 'No live camera to record' };
+    recStarting = openRecording(stream).catch(recFailure);
+    try { return await recStarting; } finally { recStarting = null; }
+  }
+  async function recStop(expectedId) {
+    if (recStarting) {
+      const started = await recStarting;
+      if (!started.ok) return started;
+    }
+    if (!recorder) return { ok: false, error: 'not_recording', message: 'No microscope recording is open' };
+    if (expectedId && recInfo.rec !== expectedId) return { ok: false, error: 'recording_changed', message: 'The original microscope recording ended' };
+    if (recorder.state !== 'inactive') recorder.stop();
+    return recInfo.closed;
+  }
+  const recording = () => !!(recorder || recStarting);
+  $('recBtn').onclick = async () => {
+    const result = await (recording() ? recStop() : recStart());
+    if (!result.ok) BJ.toast(`${result.error}: ${result.message}`, true);
   };
-  BJ.on('record_request', (d) => { if ((d.action === 'start') !== !!recorder) $('recBtn').click(); });
+  BJ.on('record_request', (d) => { if ((d.action === 'start') !== recording()) $('recBtn').click(); });
 
   // draw the live (or frozen) view with the current zoom/pan/rotate/flip, overlays and scale bar into any rectangle
   let lastInto = null;
@@ -919,14 +1022,15 @@
     if (opts.track !== false) lastInto = { rx, ry, rw, rh, m, w, h };   // where the composite last drew the image (its right-click hit test)
     const toS2 = (p) => { const q = m.transformPoint(new DOMPoint(p[0] * w, p[1] * h)); return [q.x, q.y]; };
     if (opts.overlays !== false && showOv) { for (const o of BJ.ov.items) if (o.visible !== false) drawShape(g, o, toS2, 1, { scale: sc }); drawCalLayer(g, toS2, sc, true); }
-    const pxmm = calPxmm(); if (pxmm && opts.scalebar !== false) scaleBar(g, pxmm * r.s, 1, rx + 14 * sc, ry + rh - 14 * sc, sc);
+    const pxmm = BJ.camMath.barPxMm(calCur(), T.rot); if (pxmm && opts.scalebar !== false) scaleBar(g, pxmm * r.s, 1, rx + 14 * sc, ry + rh - 14 * sc, sc);
     g.restore(); return true;
   }
   async function cleanPNG() { if (!imgW() || !(stream || frozen)) return null; return toBlob(renderImage(false)); }
-  BJ.cam = { calPanel: { open: openCal, close: closeCal, state: cp, viz: () => calViz }, recording: () => !!recorder, start: startCam, stop: stopCam, T, setTool, toScreen, toNorm, imgW, imgH, snapshot, drawInto, cleanPNG,
-    live: () => !!((stream && stream.active) || frozen), lastInto: () => lastInto, recStart: () => { if (!recorder) $('recBtn').click(); }, recStop: () => { if (recorder) recorder.stop(); } };
+  BJ.cam = { calPanel: { open: openCal, close: closeCal, state: cp, viz: () => calViz }, recording, start: startCam, stop: stopCam, T, setTool, toScreen, toNorm, imgW, imgH, snapshot, drawInto, cleanPNG,
+    live: () => !!((stream && stream.active) || frozen), lastInto: () => lastInto, recStart, recStop };
   // boot
   (async () => {
+    if (!cameraWindow) return;
     if (!navigator.mediaDevices) { $('camNote').textContent = 'No camera API on this page.'; return; }
     await listCams();
     // ?autocam=0 never starts the camera by itself (it then only starts on Start); ?autocam=1 always does

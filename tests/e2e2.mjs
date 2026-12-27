@@ -2,13 +2,16 @@
 // drivers are connected to the pty EMULATORS (tests/emus_up.sh). Aborts unless both links are on /dev/ttys* ptys.
 // Usage: node tests/e2e2.mjs [baseURL] [shotsDir]
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { requireEmulators } from './require_emulators.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'node', 'x.js'));
 const puppeteer = require('puppeteer-core');
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
+const s0 = await requireEmulators(BASE);
 const OUT = process.argv[3] || path.join(HERE, 'run', 'shots2');
 fs.mkdirSync(OUT, { recursive: true });
 const PY = path.join(HERE, '..', '.venv', 'bin', 'python');
@@ -29,8 +32,6 @@ const dpsUntil = async (pred, ms = 8000) => { const t0 = Date.now(); for (;;) { 
 
 // ---------------------------------------------------------------- safety precheck
 log('== precheck: direct drivers on pty emulators only');
-let s0 = await state();
-for (let k = 0; k < 40 && !(s0.dps.connected && s0.o2.connected); k++) { await sleep(200); s0 = await state(); }
 const dpsPort = s0.dps.status && s0.dps.status.port, o2Port = s0.o2.status && s0.o2.status.port;
 log(`  dps: connected=${s0.dps.connected} port=${dpsPort} emulator=${s0.dps.status && s0.dps.status.emulator} link=${s0.link.dps.mode}`);
 log(`  o2:  connected=${s0.o2.connected} port=${o2Port} simulated=${s0.o2.status && s0.o2.status.app && s0.o2.status.app.simulated} link=${s0.link.o2.mode}`);
@@ -42,7 +43,7 @@ const apps = execFileSync('/bin/sh', ['-c', 'pgrep -fl "DPS-150 Control|Open2C23
 check('original apps not running (direct control only)', apps === '', apps || 'none');
 
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', userDataDir: fs.mkdtempSync('/tmp/bj-e2e2-'),
+  executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-first-run', '--hide-scrollbars'],
   defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 },
 });
@@ -74,10 +75,29 @@ try {
   await api('/api/session/start', { name: 'e2e2 bench' });
   await waitFor(() => document.getElementById('sessBtn').textContent === 'Stop');
   await sleep(1500);
+  check('replayed state does not double-count instrument readings', await ev(() => {
+    const { dps, o2, o2Control, session, link, frame, recording } = BJ.S;
+    const before = [BJ.hist.dps.length, BJ.hist.dmm.length, $('mStats').textContent];
+    BJ.emit('state', { dps, o2, o2_control: o2Control, session, link, frame, recording });
+    return before[0] === BJ.hist.dps.length && before[1] === BJ.hist.dmm.length && before[2] === $('mStats').textContent;
+  }));
 
   // ============================================================ layout
-  log('\n== layout: All fits at three window sizes, Focus fills');
-  for (const [w, h, dsf] of [[1440, 900, 2], [1728, 1117, 2], [2560, 1440, 1]]) {
+  check('full wordmark loaded and visible', await ev(() => $('wordmark').naturalWidth > 0 && $('wordmark').clientHeight >= 16));
+  for (const solo of ['dps', 'o2']) {
+    const popout = await browser.newPage();
+    await popout.setViewport({ width: 640, height: 480 });
+    await popout.goto(BASE + '/?solo=' + solo, { waitUntil: 'networkidle0' });
+    await sleep(650);
+    check(solo + ' pop-out uses full width, leaves microscope alone and keeps OFF reachable', await popout.evaluate(() => {
+      const panel = document.querySelector('.panel.focused');
+      return panel.clientWidth > 590 && panel.scrollWidth <= panel.clientWidth + 1 && !BJ.cam.live()
+        && (BJ.solo !== 'dps' || $('offBtn').getBoundingClientRect().bottom < innerHeight);
+    }));
+    await popout.close();
+  }
+  log('\n== layout: All fits at desktop window sizes, Focus fills');
+  for (const [w, h, dsf] of [[1100, 700, 1], [1440, 900, 2], [1728, 1117, 2], [2560, 1440, 1]]) {
     await page.setViewport({ width: w, height: h, deviceScaleFactor: dsf });
     await ev(() => BJ.setView('all')); await sleep(900);
     const f = await fitReport();
@@ -100,6 +120,8 @@ try {
   const before = await ev(() => document.getElementById('pO2').getBoundingClientRect().width);
   await page.keyboard.press('j'); await sleep(400);
   const after = await ev(() => ({ w: document.getElementById('pO2').getBoundingClientRect().width, open: !document.getElementById('drawer').hidden }));
+  check('layout and drawer announce active controls', await ev(() => document.querySelector('#views [aria-pressed=true]')?.dataset.view === 'o2'
+    && $('drawerBtn').getAttribute('aria-expanded') === 'true' && document.querySelector('[data-dtab][aria-pressed=true]')?.dataset.dtab === 'tl'));
   check('drawer opens over the instruments without resizing them', after.open && Math.abs(after.w - before) < 1, `width ${before} → ${after.w}`);
   await page.keyboard.press('j'); await page.keyboard.press('Escape'); await sleep(300);
   await waitFor(() => /×/.test(document.getElementById('camBadge').textContent), 10000);
@@ -234,6 +256,10 @@ try {
 
   // ============================================================ cursors + zoom/range on the scope
   log('\n== scope cursors and zoom/range');
+  check('reject malformed scope times and ambiguous values', await ev(() => {
+    const c = BJ.charts.scope;
+    return c.parseCursor('x1', '1e ms') === null && c.parseCursor('y1', '5 mV') === null && c.parseCursor('x1', '10 µs') === 10 * 1e-6;
+  }));
   const SC = 'BJ.charts.scope';
   await page.click('#cScope [data-cm=xy]'); await sleep(300);
   const typeIn = async (k, v) => { await page.$eval(`#cScope [data-ci=${k}]`, (e, v) => { e.focus(); e.value = v; }, v); await page.keyboard.press('Enter'); await sleep(250); };
@@ -270,6 +296,12 @@ try {
   await page.waitForFunction((sc) => Math.abs(eval(sc).zoomFactor() - 4) < 0.01 && /zoomed 4\.0×/.test(document.querySelector('#cScope .zbadge').textContent), { timeout: 5000 }, SC).catch(() => {});
   const z = await ev((sc) => ({ zf: eval(sc).zoomFactor(), badge: document.querySelector('#cScope .zbadge').textContent }), SC);
   check('X+ twice → "zoomed 4.0×" badge', near(z.zf, 4, 0.01) && /zoomed 4\.0×/.test(z.badge), z.badge);
+  const beforePan = await ev(() => BJ.charts.scope.u.scales.x.min);
+  await page.mouse.move(geo.r[0] + geo.r[2] * 0.5, geo.r[1] + geo.r[3] * 0.5);
+  await page.keyboard.down('Shift'); await page.mouse.down();
+  await page.mouse.move(geo.r[0] + geo.r[2] * 0.6, geo.r[1] + geo.r[3] * 0.5, { steps: 4 });
+  await page.mouse.up(); await page.keyboard.up('Shift');
+  check('Shift-drag pans at constant zoom', await waitFor((min) => BJ.charts.scope.u.scales.x.min < min && Math.abs(BJ.charts.scope.zoomFactor() - 4) < 0.01, 2000, beforePan));
   await page.mouse.move(geo.r[0] + geo.r[2] * 0.4, geo.r[1] + geo.r[3] * 0.5); await page.mouse.wheel({ deltaY: -200 }); await sleep(300);
   await ev(() => { BJ.charts.scope.onPos(800); }); await sleep(300);
   const afterZ = await ev((sc) => ({ ...eval(sc).cur }), SC);
@@ -317,6 +349,7 @@ try {
   await page.click('#cDps [data-cm=off]');
   await page.keyboard.press('2'); await sleep(500);
   await page.click('#modeRow [data-mode=gen]'); await waitFor(() => document.body.dataset.o2mode === 'GEN', 15000);
+  check('leaving scope clears old traces and measurements', await ev(() => !BJ.charts.scope.o.frame() && !BJ.scopeMeasure()));
   await ev(() => { const w = document.getElementById('genWave'); w.value = '1'; w.dispatchEvent(new Event('change')); }); await sleep(800);
   await ev(() => { const f = document.getElementById('genFreq'); f.value = '2500'; f.dispatchEvent(new Event('change')); }); await sleep(800);
   await ev(() => { const a = document.getElementById('genAmp'); a.value = '1.5'; a.dispatchEvent(new Event('change')); }); await sleep(800);
@@ -497,6 +530,20 @@ try {
   check('checklist rendered in the drawer', (await page.$$('.step')).length >= 8);
   check('checklist never changed the supply', (await state()).dps.status.vset === before2.vset);
   await shot('drawer-checklist.png');
+  check('strict and exact limits match the checklist', await ev(() => {
+    const values = ['A2', 'B1', 'B2'].map((id) => {
+      const selector = `[data-step="${id}"]`;
+      if (!document.querySelector(selector + ' .step-body')) document.querySelector(selector + ' [data-open]').click();
+      return document.querySelector(selector + ' .exp b').textContent;
+    });
+    $('mv-B2-iin').value = '42';
+    return values.join('|') === '> 1000 Ω|0.1 A|< 50 mA';
+  }));
+  check('replayed timeline events are shown once', await ev(() => {
+    const length = BJ.S.events.length;
+    BJ.emit('event', { event: BJ.S.events.at(-1) });
+    return length > 0 && BJ.S.events.length === length;
+  }));
   await page.keyboard.press('j');
   const rep = await api('/api/session/export', {});
   check('report exported', rep.ok && fs.existsSync(rep.html), rep.dir);
@@ -504,11 +551,16 @@ try {
   check('report lists overlays and chart markers', /drew|overlay/i.test(md) && /marker/i.test(md));
   const sess = (await state()).session;
   await api('/api/session/stop', {});
+  check('checklist drafts end with their session', await waitFor(() => !BJ.S.session && $('mv-B2-iin')?.value === '' && $('mv-B2-iin')?.disabled));
   const files = fs.readdirSync(sess.folder);
   check('session folder: csv/jsonl/markers/images/video/scope/charts', ['session.json', 'events.jsonl', 'dps.csv', 'dmm.csv', 'markers.json', 'images', 'video', 'scope', 'charts', 'checklist.json'].every((f) => files.includes(f)), files.join(' '));
   const evAll = fs.readFileSync(path.join(sess.folder, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   const types = [...new Set(evAll.map((e) => e.type))];
   check('timeline event types', ['dps_set', 'dps_refused', 'dps_config', 'dps_on', 'dps_off', 'o2_control', 'o2_set', 'o2_mode', 'chart_marker', 'chart_export', 'calibration', 'overlay', 'snapshot', 'rec_stop', 'note', 'checklist'].every((t) => types.includes(t)), types.join(','));
+  check('loss of live status clears readings and blocks writes except OUTPUT OFF', await ev(() => {
+    BJ.emit('disconnect');
+    return $('dVout').textContent === '—' && $('onBtn').disabled && $('setBtn').disabled && $('selTb').disabled && !$('offBtn').disabled;
+  }));
   check('no page errors', errs.length === 0, errs.slice(0, 3).join(' | '));
 } catch (e) {
   fail++; log('  FAIL exception', e.stack);

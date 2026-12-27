@@ -74,13 +74,13 @@ def _emulator_in_step(monkeypatch):
     state right after a driver call, without racing its thread. The driver itself is unchanged."""
     real_write = DPS150Direct._write_blocking
 
-    def write_in_step(self, frame):
+    def write_in_step(self, frame, before_write=None):
         e = _EMU[-1] if _EMU else None
         if e is None or not e.running or getattr(self._ser, "port", None) != e.port:
-            return real_write(self, frame)
+            return real_write(self, frame, before_write)
         with _STEP:
             before = e.rx_bytes
-            real_write(self, frame)
+            real_write(self, frame, before_write)
             end = time.monotonic() + 2.0
             while e.running and e.rx_bytes < before + len(frame) and time.monotonic() < end:
                 time.sleep(0.001)
@@ -247,6 +247,47 @@ async def test_status_is_a_fresh_dump(dev, emu):
     n = sum(1 for c, reg, _ in emu.rx_frames if c == 0xA1 and reg == 0xFF)
     await dev.call({"cmd": "status"})
     assert sum(1 for c, reg, _ in emu.rx_frames if c == 0xA1 and reg == 0xFF) == n + 1
+
+
+@pytest.mark.asyncio
+async def test_reply_before_get_cannot_satisfy_waiter(dev, emu, monkeypatch):
+    old = emu.dump()
+    emu.dial(v=12)
+    write = dev._write
+
+    async def delayed(frame, before_write=None):
+        if frame == dps150.get_frame(dps150.R_DUMP):
+            dev._on_frame(dps150.R_DUMP, old, time.monotonic())
+        await write(frame, before_write)
+
+    monkeypatch.setattr(dev, "_write", delayed)
+    assert (await dev.call({"cmd": "status"}))["status"]["vset"] == 12
+
+
+@pytest.mark.asyncio
+async def test_cancelled_open_does_not_leave_panel_locked(dev, emu, monkeypatch):
+    written = threading.Event()
+    resume = threading.Event()
+    write = dev._write_blocking
+
+    def delayed(frame, before_write=None):
+        write(frame, before_write)
+        if frame == dps150.SESSION_OPEN:
+            written.set()
+            resume.wait(2)
+
+    monkeypatch.setattr(dev, "_write_blocking", delayed)
+    task = asyncio.create_task(dev.call({"cmd": "status"}))
+    try:
+        assert await until(written.is_set, 1.5)
+        task.cancel()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not emu.session_open and dev._sess_users == 0
+    assert (await dev.call({"cmd": "status"}))["ok"]
+    assert not emu.session_open
 
 
 # ---------------------------------------------------------------- set / guards
@@ -429,6 +470,70 @@ async def test_on_refused_for_a_dialled_setpoint_above_20v(dev, emu):
     r = await dev.call({"cmd": "on"})
     assert r["ok"] is False and r["error"] == "guard_i" and r["message"] == "I 5.150 > 5.1 A refused"
     assert all(reg != 0xDB for reg, _ in sets(emu)) and emu.state()["output"] is False
+
+
+@pytest.mark.asyncio
+async def test_on_rechecks_unrounded_device_values_and_confirmation_in_session(dev, emu):
+    for v, i, code in [(math.nan, 1, "no_readback"), (5, math.inf, "no_readback"),
+                       (20.00001, 1, "guard_v"), (5, 5.10001, "guard_i")]:
+        emu.dial(v=v, i=i)
+        assert (await dev.call({"cmd": "on"}))["error"] == code
+    emu.dial(v=5, i=1)
+    req = {"cmd": "on", "expected_vset": 5, "expected_iset": 1, "expected_port": emu.port,
+           "expected_until": time.monotonic() + 30}
+    for diff in ({"expected_vset": 5.001}, {"expected_iset": 1.1}, {"expected_port": "elsewhere"}):
+        assert (await dev.call({**req, **diff}))["error"] == "changed"
+    assert (await dev.call({**req, "expected_until": 0}))["error"] == "no_confirmation"
+    assert sets(emu) == []
+    assert (await dev.call(req))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_off_cancels_pending_on_even_during_preflight(dev, emu, monkeypatch):
+    ready, resume = asyncio.Event(), asyncio.Event()
+    fresh = dev._fresh_dump
+
+    async def paused_dump():
+        d = await fresh()
+        ready.set()
+        await resume.wait()
+        return d
+
+    monkeypatch.setattr(dev, "_fresh_dump", paused_dump)
+    first = asyncio.create_task(dev.call({"cmd": "on"}))
+    await asyncio.wait_for(ready.wait(), 2)
+    queued = asyncio.create_task(dev.call({"cmd": "on"}))
+    await asyncio.sleep(0)
+    try:
+        assert (await dev.call({"cmd": "off"}))["output"] == "STOP"
+    finally:
+        resume.set()
+    assert [r["error"] for r in await asyncio.gather(first, queued)] == ["superseded"] * 2
+    assert sets(emu) == [(0xDB, bytes([0]))]
+
+
+@pytest.mark.asyncio
+async def test_failed_on_readback_attempts_off_and_reports_result(dev, emu, monkeypatch):
+    dump = emu.dump
+
+    def faulty_dump():
+        b = bytearray(dump())
+        if emu.output:
+            b[108] = 2  # contradictory RUN + active OCP cannot count as success
+        return bytes(b)
+
+    monkeypatch.setattr(emu, "dump", faulty_dump)
+    r = await dev.call({"cmd": "on"})
+    assert not r["ok"] and r["error"] == "protection" and r["off"] is True
+    assert sets(emu) == [(0xDB, bytes([1])), (0xDB, bytes([0]))]
+    assert not emu.state()["output"]
+
+
+def test_bad_output_flag_cannot_be_misread_as_off():
+    b = bytearray(dps150.DUMP_LEN)
+    b[107] = 255
+    with pytest.raises(ValueError):
+        dps150.parse_dump(bytes(b))
 
 
 @pytest.mark.asyncio

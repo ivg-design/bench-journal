@@ -1,11 +1,11 @@
 /* Bench Journal — tokens first. One accent (amber). Data colours are separate and fixed. */
-@font-face { font-family: "Geist"; src: url("/static/vendor/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; }
-@font-face { font-family: "Geist Mono"; src: url("/static/vendor/fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Geist"; src: url("/static/vendor/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("/static/vendor/fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 :root {
   --bg: #0b0d10; --bg-glow-a: #16202b; --bg-glow-b: #1d1812;
   --panel: #12151a; --panel-2: #171b21; --panel-3: #1d2229;
   --line: #222830; --line-2: #2c333d;
-  --tx: #e2e6ec; --mut: #8b94a1; --dim: #5a6370;
+  --tx: #e2e6ec; --mut: #a5afbc; --dim: #909baa;
   --accent: #e3a03a; --accent-ink: #1a1206; --accent-soft: #3a2a12;
   --danger: #e5484d; --danger-deep: #8a1c21; --ok: #5fcf8a; --warn: #e3a03a;
   --c-v: #e8b55a; --c-i: #5cc2d6; --c-p: #b49cf2; --c-dmm: #82d39a; --c-ch1: #f0d04a; --c-ch2: #5fb2f0; --c-attn: #ff3b6b;
@@ -30,8 +30,9 @@ kbd { font: 600 10px var(--f-num); padding: 0 4px; border: 1px solid var(--line-
 
 /* ---------- header */
 .bar { height: var(--bar-h); display: flex; align-items: center; gap: var(--s4); padding: 0 var(--s3); border-bottom: 1px solid var(--line); background: #0b0d10d9; backdrop-filter: blur(8px); position: relative; z-index: 6 }
-.brand { font-weight: 650; letter-spacing: -.01em; white-space: nowrap; display: flex; align-items: center; gap: 8px }
-.brand .logo { width: 18px; height: 18px; border-radius: 5px; background: url(/static/icon.png) center/cover }
+.brand { margin: 0; flex: none }
+.brand img { display: block; height: 18px; width: auto }
+.brand .symbol { display: none; height: 21px }
 .session { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex: 1 }
 .session input { width: 210px }
 .sess-info { color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; font-size: 12px }
@@ -132,7 +133,7 @@ body.mode-focus .col.side, body.solo .col.side { width: 360px; flex: none; overf
 
 /* ---------- charts */
 .chartbox { position: relative; flex: 1; min-height: 118px; display: flex; flex-direction: column }
-.chartbox .ctool { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 4px; flex: none; font-size: 11px; color: var(--dim); min-height: 22px }
+.chartbox .ctool { white-space: nowrap; overflow-x: auto; display: flex; align-items: center; gap: 4px; flex: none; font-size: 11px; color: var(--dim); min-height: 22px }
 .chartbox .ctool select, .chartbox .ctool input { padding: 1px 4px; font-size: 11px }
 .chartbox .ctool input { width: 58px }
 .chartbox .ctool button { white-space: nowrap; flex: none; background: transparent; border: 1px solid transparent; border-radius: 4px; color: var(--mut); cursor: pointer; padding: 0 5px; font-size: 11.5px; height: 20px }
@@ -264,7 +265,7 @@ body.mode-focus .sc-quick { display: none }
 .ch h4 { margin: 0; font-size: 12px } .ch1 h4 { color: var(--c-ch1) } .ch2 h4 { color: var(--c-ch2) }
 .ch select { width: 72px }
 body:not([data-o2mode=DMM]) .ctl-dmm, body:not([data-o2mode=SCOPE]) .ctl-scope, body:not([data-o2mode=GEN]) .ctl-gen { opacity: .45 }
-body.o2-ro .col.side .group { opacity: .5 }
+body.o2-ro #pO2 .col.side .group { opacity: .75 }
 
 /* ---------- microscope */
 .camtools { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap }
@@ -287,10 +288,10 @@ body.mode-all .camtools select { max-width: 120px } body.mode-all .tools button 
 .calchip.warn { background: var(--accent-soft); color: #ffd08a }
 .calbox { font: 11.5px var(--f-num); color: var(--mut); line-height: 1.5 }
 .calbox b { color: var(--tx); font-weight: 500 } .calbox .warn { color: var(--accent) }
-.calchip { cursor: pointer }
+.calchip { cursor: pointer; border: 0 }
 .calbox .pass, .calpanel .pass { color: var(--ok) } .calbox .fail, .calpanel .fail { color: #ff8d8f }
 /* calibration panel: floats over the image (not a <dialog>: the image stays usable for picking) */
-.calpanel { position: absolute; top: 30px; right: 8px; z-index: 3; width: 318px; max-height: calc(100% - 16px); overflow-y: auto; background: #12151a; border: 1px solid var(--line-2);
+.calpanel { position: absolute; top: 30px; right: 8px; z-index: 3; width: min(318px, calc(100% - 16px)); max-height: calc(100% - 38px); overflow-y: auto; background: #12151a; border: 1px solid var(--line-2);
   border-radius: 8px; padding: 8px 10px 10px; box-shadow: 0 10px 34px #0009; display: flex; flex-direction: column; gap: 7px; font-size: 12px }
 .calpanel header { display: flex; align-items: center; gap: 8px; cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none }
 .calpanel.moving header { cursor: grabbing }
@@ -432,5 +433,96 @@ dialog h3 { margin: 0 0 6px; font-size: 15px }
 .toast { pointer-events: none; position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #182030; border: 1px solid #2d3a52; color: #dfe6ff; padding: 8px 14px; border-radius: 7px; font-size: 12.5px; z-index: 20; max-width: 80vw; box-shadow: 0 8px 30px #0008 }
 .toast.bad { background: #2c1517; border-color: #7a3236; color: #ffc9cb }
 
-/* small windows: keep All usable down to ~1100 px wide */
-@media (max-width: 1250px) { .session input { width: 150px } .sess-info { display: none } }
+/* Laptop windows, pop-outs and zoomed browser views */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.seg :focus-visible, .tools :focus-visible, .ctool :focus-visible { outline-offset: -2px }
+::placeholder { color: var(--dim); opacity: 1 }
+#syncChip { max-width: 150px; overflow: hidden; text-overflow: ellipsis }
+.session input { min-width: 100px }
+.bar-right, .views { flex: none }
+.calpanel > * { flex-shrink: 0 }
+.tilectl { flex-wrap: wrap }
+#pDps .ph, #pCam .ph { flex-wrap: wrap }
+body.mode-all #pDps { overflow: auto }
+body.mode-all .dps-body { min-height: 0 }
+body.mode-all .dps-body .main { min-height: 146px }
+body.mode-all .dps-body .chartbox { min-height: 90px }
+body.mode-all .camtools { gap: 4px }
+body.mode-all .camtools select { max-width: clamp(88px, 7vw, 120px) }
+body.mode-all .camtools .btn { padding-inline: 6px }
+body.mode-all #pO2 .badge { max-width: clamp(115px, 18vw, 260px) }
+body.mode-all .dps-body .msg:empty { display: none }
+body.mode-all .dps-body .msg:not(:empty) { overflow-wrap: anywhere }
+body.mode-all #pDps:has(.linkbar:not(:empty)) .dps-body .chartbox { min-height: 82px }
+body.mode-all .dps-body .setp { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto }
+body.mode-all .sp .st { padding: 0; min-width: 18px }
+body.mode-all .sp input { min-width: 62px; appearance: textfield }
+body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
+@media (max-width: 1390px) {
+  .session input { width: 152px }
+  .sess-info { display: none }
+  .bar { gap: 12px }
+  .views button { padding-inline: 8px }
+}
+@media (max-width: 1250px) {
+  .views kbd { display: none }
+  body.mode-all #stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr) }
+  body.mode-focus:not(.solo) #stage { grid-template-columns: 140px minmax(0, 1fr) }
+  body.mode-focus .col.side { width: 324px }
+  .ro { padding-inline: 5px }
+  body.mode-focus .ro b { font-size: clamp(22px, 2.7vw, 32px) }
+  .group.twin { flex-wrap: wrap; gap: 8px }
+}
+@media (max-width: 1160px) {
+  #wordmark { display: none }
+  .brand .symbol { display: block }
+  .bar-right { gap: 4px }
+  body.mode-all .sp { gap: 2px }
+  body.mode-all .sp .u { display: none }
+  body.mode-all .sp label { white-space: nowrap }
+  .ph { flex-wrap: wrap }
+  .seg { flex-shrink: 0 }
+}
+@media (max-width: 1080px) {
+  body:not(.solo) { --bar-h: 86px }
+  .bar { flex-wrap: wrap; gap: 6px 10px; align-content: center }
+  .views { order: 3; flex-basis: 100%; justify-content: space-between }
+  .views button { flex: auto }
+  body.mode-all #stage { display: flex; flex-direction: column; overflow: auto }
+  body.mode-all #stage .panel { flex: none; min-height: 400px }
+  body.mode-all #stage #pO2 { height: 660px }
+  body.mode-focus:not(.solo) #stage { grid-template-columns: minmax(0, 1fr) }
+  body.mode-focus #rail { display: none }
+  body.mode-focus .panel { overflow: auto }
+  body.mode-focus .pbody { flex-direction: column; flex: 1 0 auto }
+  body.mode-focus .pbody .main { flex: 1 0 400px }
+  body.mode-focus .o2-body .main { flex-basis: 820px }
+  body.mode-focus .pbody .side { width: 100%; overflow: visible }
+  body.mode-focus .dps-body .side { display: contents }
+  body.mode-focus .dps-body .main { display: contents }
+  body.mode-focus .dps-body .readouts { order: -4 }
+  body.mode-focus .dps-body .setp { order: -3; display: flex; flex-flow: row wrap; align-items: center }
+  body.mode-focus .dps-body .outrow { order: -2 }
+  body.mode-focus .dps-body .msg { order: -1 }
+  body.mode-focus .dps-body .chartbox { flex: 1 0 420px }
+}
+@media (max-width: 720px) {
+  body:not(.solo) { --bar-h: 126px }
+  body.solo { --bar-h: 86px }
+  .bar-right { flex-basis: 100%; justify-content: space-between }
+  .bar { padding-inline: 8px }
+  .views, .dtabs { overflow-x: auto }
+  .views button { padding-inline: 5px }
+  body.mode-all .dps-body .setp { display: flex }
+  body.mode-all .dps-body .setp { flex-flow: row wrap }
+  .readouts, body.mode-focus .readouts, body.solo .readouts { grid-template-columns: 1fr 1fr }
+  .dmm { flex-wrap: wrap }
+  .scope-main { flex-direction: column }
+  .scope-main .measpanel { flex: 0 1 180px; width: 100%; flex-direction: row }
+  .scope-main .chartbox { min-height: 210px }
+  .scopeblk { min-height: 440px }
+  body.mode-all #stage #pO2, body.mode-focus .o2-body .main { min-height: 850px }
+  .meas-compact, .sc-quick, .tools, .caltabs { overflow-x: auto; max-width: 100% }
+  .tools button, .caltabs button { flex: none }
+}
+@media (prefers-reduced-motion: reduce) { .calpanel { transition: none } }

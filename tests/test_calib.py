@@ -374,3 +374,33 @@ def test_json_serializable():
     rec = cb.detect_grid(img, "checker", cols, rows, pitch, model="plane", distortion=True)
     json.dumps(rec)
     json.dumps(cb.measure(rec, "rect", [[100, 100], [300, 200]]))
+
+
+def test_calibration_rejects_invalid_or_degenerate_inputs():
+    blank = np.zeros((48, 60), dtype=np.uint8)
+    with pytest.raises(cb.CalibError, match=">= 3"):
+        cb.detect_grid(blank, "checker", 2, 4, 1)
+    with pytest.raises(cb.CalibError, match="at least 5"):
+        cb.detect_grid(blank, "dots", 2, 2, 1, model="plane", distortion=True)
+    with pytest.raises(cb.CalibError, match="band_px"):
+        cb.detect_ruler(blank, (0, 10), (50, 10), 1, band_px=-4)
+    with pytest.raises(cb.CalibError, match="collinear"):
+        cb.fit_scale([[0, 0], [1, 0], [2, 0]], [[0, 0], [1, 0], [2, 0]])
+    for length in (float("inf"), float("nan"), -1, 0):
+        with pytest.raises(cb.CalibError):
+            cb.two_point((0, 0), (100, 0), length)
+        with pytest.raises(cb.CalibError):
+            cb.check(None, length, 10)
+    assert cb._norm_rot({"rotation_deg": -45.0})["rotation_deg"] == 45.0
+
+
+def test_recompute_retry_drops_old_error_and_preserves_history():
+    cal = _scale_cal("c", 0.01)
+    item = {"kind": "line", "points_px": [[0, 0], [100, 0]], "w": 1920, "h": 1080, "camera": "other"}
+    failed, = cb.recompute([item], cal)
+    assert "error" in failed
+    retry, = cb.recompute([failed], dict(cal, camera="other"))
+    assert "error" not in retry and retry["values"]["length_mm"] == 1
+    done, = cb.recompute([retry], dict(cal, camera="other"))
+    retry["values"]["length_mm"] = 999
+    assert done["previous_values"]["length_mm"] == 1

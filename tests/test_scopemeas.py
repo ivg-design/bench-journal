@@ -58,3 +58,28 @@ def test_too_few_cycles_no_freq():
     v = [math.sin(2 * math.pi * t / (N * DT * 1.5)) for t in T]   # less than one cycle
     m = sm.measure(T, v)
     assert m["freq"] is None and m["duty_pos"] is None and m["vpp"] > 0
+
+
+def test_two_crossings_enclose_only_one_cycle():
+    m = sm.measure(range(6), [0, 1, 1, 0, 1, 1])
+    assert m["cycles"] == 1
+    assert all(m[k] is None for k in ("period", "freq", "duty_pos", "duty_neg"))
+
+
+def test_irregular_cycles_use_actual_high_time_and_both_polarities():
+    # Rising edges at .5, 2.5, 10.5. High times of 1 and 7 samples.
+    v = [0, 1, 0] + [1] * 7 + [0, 1]
+    for vals, duty in ((v, 80), ([1 - y for y in v], 20)):
+        m = sm.measure(range(len(v)), vals)
+        assert m["cycles"] == 2 and m["period"] == 5
+        assert m["duty_pos"] == duty and m["duty_neg"] == 100 - duty
+
+
+def test_invalid_timebase_and_unresolved_edges():
+    m = sm.measure([0] * 6, [0, 1, 0, 1, 0, 1])
+    assert m["vpp"] == 1 and m["dt"] is None and m["period"] is None
+    # Crossing brackets are two indices apart, but 10–90% spans only 1.18 dt.
+    m = sm.measure(range(4), [0, 0.11, 0.89, 1])
+    assert m["rise"] is None and m["rise_unresolved"] == 1
+    out = sm.text({"ch1": {"enabled": True, "calc": sm.measure([0], [1])}})
+    assert "Vpp —" in out and "0 V" not in out

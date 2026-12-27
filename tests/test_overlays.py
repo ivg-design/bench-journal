@@ -1,5 +1,6 @@
 """Overlay coordinates, calibration and measurement math (server/overlays.py; the UI mirrors it in cam.js)."""
-import os, sys, tempfile, time
+import os, sys, time
+import numpy as np
 import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 import overlays as ovl
@@ -8,8 +9,8 @@ FR = {"camera": "fake", "w": 1920, "h": 1080}
 
 
 @pytest.fixture
-def cals():
-    return ovl.Calibrations(path=os.path.join(tempfile.mkdtemp(), "cal.json"))
+def cals(tmp_path):
+    return ovl.Calibrations(path=str(tmp_path / "cal.json"))
 
 
 def test_px_norm_roundtrip():
@@ -82,3 +83,27 @@ def test_bad_inputs():
         ovl.normalize_points([[0, 0]], "px", {}, None)   # no frame
     with pytest.raises(ovl.InputError):
         ovl.normalize_points([[9, 9]], "norm", FR, None)  # far outside
+
+
+def test_invalid_updates_are_atomic():
+    ovs = ovl.Overlays()
+    o = ovs.add("line", [[0.1, 0.1], [0.2, 0.2]], "user", label="keep")
+    original = dict(o)
+    for bad in ({"points": [[0, 0]]}, {"color": "#nope!!"}, {"color": []}, {"stroke": "nan"},
+                {"kind": "angle"}, {"ttl": 0}, {"ttl": "invalid"}):
+        with pytest.raises(ovl.InputError):
+            ovs.update(o["id"], label="changed", **bad)
+        assert o == original
+    ovs.update(o["id"], visible=False)
+    assert o["label"] == "keep"
+    ovs.update(o["id"], label=None)
+    assert o["label"] is None
+
+
+def test_translation_in_world_space_preserves_length():
+    cal = {"model": {"kind": "plane", "H": [[0.02, 0, 4], [0, 0.02, 3], [0, 0.0005, 1]]}}
+    points = [[0.1, 0.2], [0.6, 0.7]]
+    moved = ovl.translate_points(points, 1, 2, "mm", FR, cal)
+    world = lambda pts: ovl.cb.px_to_mm(cal, [ovl.to_px(p, FR["w"], FR["h"]) for p in pts])
+    assert np.allclose(world(moved) - world(points), [[1, 2], [1, 2]], atol=1e-6)
+    assert ovl.translate_points(points, -192, -108, "px", FR, None) == [[0, 0.1], [0.5, 0.6]]

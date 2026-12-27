@@ -17,6 +17,7 @@
         "height": 1000,
         "minWidth": 1100,
         "minHeight": 700,
+        "backgroundThrottling": "disabled",
         "backgroundColor": "#0d0f12",
         "theme": "Dark"
       }

@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,9 +24,12 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
+from config import CONFIG_DIR
+
 KEYRING_SERVICE = "Bench Journal"
 KEYRING_USER = "github-token"
 HERE = os.path.dirname(os.path.abspath(__file__))
+ASKPASS = os.path.join(CONFIG_DIR, "askpass.sh")
 GITHUB_API = os.environ.get("BJ_GITHUB_API", "https://api.github.com")
 GITHUB_GIT = os.environ.get("BJ_GITHUB_GIT", "https://github.com")   # tests: file:///path/to/bare-repos
 IMMEDIATE = {"note", "marker", "chart_marker", "snapshot", "o2_capture", "composite", "session_start", "session_stop", "export", "calibration", "overlay"}
@@ -47,21 +51,30 @@ def token_get():
         return None
 
 
+class CredentialError(Exception):
+    """Safe for display. The original Keychain exception may contain private details."""
+
+
 def token_set(tok):
-    _kr().set_password(KEYRING_SERVICE, KEYRING_USER, tok)
+    try:
+        _kr().set_password(KEYRING_SERVICE, KEYRING_USER, tok)
+    except Exception:
+        raise CredentialError("Could not save the token in the Keychain.") from None
 
 
 def token_delete():
     try:
-        _kr().delete_password(KEYRING_SERVICE, KEYRING_USER)
-    except Exception:  # noqa: BLE001
-        pass
+        store = _kr()
+        if store.get_password(KEYRING_SERVICE, KEYRING_USER) is not None:
+            store.delete_password(KEYRING_SERVICE, KEYRING_USER)
+    except Exception:
+        raise CredentialError("Could not remove the token from the Keychain.") from None
 
 
 def gh_token():
     gh = shutil.which("gh") or "/opt/homebrew/bin/gh"
     try:
-        r = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=8)
+        r = subprocess.run([gh, "auth", "token", "--hostname", "github.com"], capture_output=True, text=True, timeout=8)
         return r.stdout.strip() or None if r.returncode == 0 else None
     except Exception:  # noqa: BLE001
         return None
@@ -86,6 +99,8 @@ def current_token(auth):
 def scrub(text, extra=()):
     """Remove anything that looks like a credential before a message leaves this module."""
     s = str(text or "")
+    if not s:
+        return ""
     for t in [token_get(), *extra]:
         if t and len(t) >= 8:
             s = s.replace(t, "***")
@@ -97,7 +112,20 @@ def scrub(text, extra=()):
 # ---------------------------------------------------------------- git helpers
 def git(repo, *args, env=None, timeout=60):
     e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout, env=e)
+    # Git normally walks up into the nearest enclosing repository. A missing project
+    # must never redirect a command to a different working tree.
+    if args[0] != "init" and not os.path.isdir(os.path.join(repo, ".git")):
+        return 1, "project repository is missing"
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        e.pop(key, None)
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout, env=e)
+    except subprocess.TimeoutExpired:
+        return 124, f"git timed out after {timeout} seconds"
+    except OSError as exc:
+        return 1, scrub(str(exc))
+    if r.returncode == 0 and not r.stderr and r.stdout.strip().isdecimal():
+        return 0, r.stdout
     return r.returncode, scrub((r.stdout or "") + (r.stderr or ""))
 
 
@@ -112,7 +140,7 @@ def gitignore_text(cats):
     if not cats.get("session"):
         lines.append("*/session.json")
     if not cats.get("events"):
-        lines.append("*/events.jsonl")
+        lines += ["*/events.jsonl", "*/markers.json"]
     if not cats.get("csv"):
         lines += ["*/*.csv", "*/charts/*.csv"]
     if not cats.get("checklist"):
@@ -120,7 +148,7 @@ def gitignore_text(cats):
     if not cats.get("images"):
         lines += ["*/images/", "*/charts/*.png"]
     if not cats.get("scope"):
-        lines.append("*/scope/")
+        lines += ["*/scope/", "*/scope_measurements.csv"]
     if not cats.get("reports"):
         lines.append("reports/")
     if not cats.get("videos"):
@@ -131,7 +159,11 @@ def gitignore_text(cats):
 class Project:
     def __init__(self, root, meta):
         self.meta = meta
+        if meta["slug"] in ("", ".", "..") or os.path.basename(meta["slug"]) != meta["slug"]:
+            raise ValueError("invalid project folder")
         self.folder = os.path.join(root, meta["slug"])
+        if os.path.islink(self.folder):
+            raise ValueError("project folder cannot be a symlink")
 
     @property
     def name(self):
@@ -144,9 +176,12 @@ class Project:
     def ensure_repo(self):
         os.makedirs(self.folder, exist_ok=True)
         if not os.path.isdir(os.path.join(self.folder, ".git")):
-            git(self.folder, "init", "-q", "-b", "main")
-            git(self.folder, "config", "user.name", self.sync.get("git_name") or "Bench Journal")
-            git(self.folder, "config", "user.email", self.sync.get("git_email") or "bench-journal@localhost")
+            for args in (("init", "-q", "-b", "main"),
+                         ("config", "user.name", self.sync.get("git_name") or "Bench Journal"),
+                         ("config", "user.email", self.sync.get("git_email") or "bench-journal@localhost")):
+                rc, out = git(self.folder, *args)
+                if rc:
+                    raise ValueError(f"git setup failed: {out.strip()[:200]}")
         self.write_meta_files()
 
     def write_meta_files(self):
@@ -154,25 +189,35 @@ class Project:
         with open(os.path.join(self.folder, ".gitignore"), "w") as f:
             f.write(gitignore_text(cats))
         ga = os.path.join(self.folder, ".gitattributes")
+        rules = ["*.mp4 filter=lfs diff=lfs merge=lfs -text", "*.webm filter=lfs diff=lfs merge=lfs -text"]
+        lines = []
+        if os.path.isfile(ga):
+            with open(ga, encoding="utf-8") as f:
+                lines = [line for line in f.read().splitlines() if line not in rules]
         if cats.get("videos"):
-            with open(ga, "w") as f:
-                f.write("*.mp4 filter=lfs diff=lfs merge=lfs -text\n*.webm filter=lfs diff=lfs merge=lfs -text\n")
+            lines.extend(rules)
+        if lines:
+            with open(ga, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
         elif os.path.exists(ga):
             os.remove(ga)
         self.write_readme()
 
     def write_readme(self):
         rows = []
+        cats = {**CATEGORIES, **self.sync.get("include", {})}
         for d in sorted(os.listdir(self.folder), reverse=True):
             p = os.path.join(self.folder, d, "session.json")
-            if os.path.isfile(p):
+            if cats["session"] and not os.path.islink(os.path.dirname(p)) and not os.path.islink(p) and os.path.isfile(p):
                 try:
-                    j = json.load(open(p, encoding="utf-8"))
+                    with open(p, encoding="utf-8") as f:
+                        j = json.load(f)
                 except Exception:  # noqa: BLE001
                     continue
                 c = j.get("counts") or {}
-                rep = f"[report](reports/{d}/report.md)" if os.path.isfile(os.path.join(self.folder, "reports", d, "report.md")) else ""
-                rows.append(f"| [{d}]({d}/) | {j.get('name', '')} | {(j.get('started') or '')[:16].replace('T', ' ')} | "
+                rep = f"[report](reports/{d}/report.md)" if cats["reports"] and os.path.isfile(os.path.join(self.folder, "reports", d, "report.md")) else ""
+                name = str(j.get("name", "")).replace("|", "\\|").replace("\n", " ")
+                rows.append(f"| [{d}]({d}/) | {name} | {(j.get('started') or '')[:16].replace('T', ' ')} | "
                             f"{'running' if not j.get('stopped') else (j.get('stopped') or '')[11:16]} | {c.get('events', 0)} | {c.get('images', 0)} | {rep} |")
         txt = [f"# {self.name}", "", "Bench sessions recorded with Bench Journal. This file is regenerated automatically.", "",
                "| session | name | started | stopped | events | images | report |", "|---|---|---|---|---|---|---|", *rows, ""]
@@ -189,6 +234,7 @@ class SyncManager:
         self.dirty = False
         self.immediate_at = None
         self.last_commit = None
+        self.last_commits = {}
         self.last_commit_at = 0
         self.last_push = None
         self.status = {"state": "local", "error": None, "pending": 0}
@@ -206,21 +252,39 @@ class SyncManager:
         return Project(self.root, meta) if meta else None
 
     def create(self, name):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("give the project a name")
         slug = slugify(name)
-        if slug in self.projects():
+        if slug == "reports":
+            raise ValueError("reports is reserved for exported reports")
+        if slug in self.projects() or os.path.lexists(os.path.join(self.root, slug)):
             raise ValueError(f"a project '{slug}' exists already")
         meta = {"name": name.strip()[:80], "slug": slug, "created": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "sync": {"interval": 60, "include": dict(CATEGORIES), "paused": False, "remote": None, "auth": None}}
-        self.projects()[slug] = meta
         p = Project(self.root, meta)
+        os.makedirs(self.root, exist_ok=True)
+        os.mkdir(p.folder)
         p.ensure_repo()
-        self._commit_now(p, f"{p.name}: project created")
+        self.last_commits[slug] = self._commit_now(p, f"{p.name}: project created")
+        self.projects()[slug] = meta
         return meta
 
     def use(self, slug):
         if slug and slug not in self.projects():
             raise ValueError(f"no project '{slug}'")
+        if (slug or None) == self.state.get("active"):
+            return
+        if self.dirty:
+            raise ValueError("commit pending changes before switching projects")
         self.state["active"] = slug or None
+        self.bench.last_session_id = None
+        self.bench.device_flow = None
+        self.pending.clear()
+        self.immediate_at = self.last_push = None
+        self.last_commit = self.last_commits.get(slug)
+        self.last_commit_at = time.time()
+        self.retry_at = 0
+        self.backoff = float(os.environ.get("BJ_SYNC_RETRY_MIN", "15"))
         self.status = {"state": "local", "error": None, "pending": 0}
 
     def session_base(self):
@@ -238,16 +302,17 @@ class SyncManager:
             self.immediate_at = self.immediate_at or time.time() + 2.0
 
     def message(self, p):
-        evs, self.pending = self.pending, []
+        evs = self.pending
         if not evs:
             return f"{p.name}: data update"
-        sess = (self.bench.session.name if self.bench.session else None) or p.name
+        cats = {**CATEGORIES, **p.sync.get("include", {})}
+        sess = self.bench.session.name if self.bench.session and cats["session"] else p.name
         cnt = {}
         for e in evs:
             cnt[e.get("type")] = cnt.get(e.get("type"), 0) + 1
         bits = []
         first_label = next((e.get("text") for e in evs if e.get("type") in ("marker", "chart_marker", "note") and e.get("text")), None)
-        if first_label:
+        if first_label and cats["events"]:
             bits.append(f"{'note' if cnt.get('note') and not cnt.get('marker') else 'marker'} '{first_label[:60]}'")
         nmk = cnt.get("marker", 0) + cnt.get("chart_marker", 0) - (1 if first_label and not (cnt.get("note") and not cnt.get("marker")) else 0)
         if nmk > 0:
@@ -262,46 +327,97 @@ class SyncManager:
         return f"{sess}: " + (" + ".join(bits) if bits else "data update")
 
     def _commit_now(self, p, msg):
-        git(p.folder, "add", "-A")
+        cats = {**CATEGORIES, **p.sync.get("include", {})}
+        # .gitignore alone does not stop updates to files already in the index.
+        # Only remove entries from the index. The local journal and history stay intact.
+        excluded = [":(glob)" + path + ("**" if path.endswith("/") else "")
+                    for path in gitignore_text(cats).splitlines() if path.startswith(("*/", "reports/"))]
+        if excluded:
+            rc, out = git(p.folder, "rm", "-rq", "--cached", "--ignore-unmatch", "--", *excluded)
+            if rc:
+                raise ValueError(f"cannot exclude files: {out.strip()[:200]}")
+        rc, out = git(p.folder, "add", "-A")
+        if rc:
+            raise ValueError(f"git add failed: {out.strip()[:200]}")
         rc, out = git(p.folder, "diff", "--cached", "--quiet")
         if rc == 0:
             return None
+        if rc != 1:
+            raise ValueError(f"git diff failed: {out.strip()[:200]}")
         rc, out = git(p.folder, "commit", "-q", "-m", msg)
-        if rc != 0:
-            self.status.update(state="error", error=f"commit failed: {out.strip()[:200]}")
-            return None
+        if rc:
+            raise ValueError(f"commit failed: {out.strip()[:200]}")
         rc, sha = git(p.folder, "rev-parse", "--short", "HEAD")
-        self.last_commit, self.last_commit_at = {"sha": sha.strip(), "message": msg, "at": time.time()}, time.time()
-        return self.last_commit
+        if rc:
+            raise ValueError(f"git rev-parse failed: {sha.strip()[:200]}")
+        return {"sha": sha.strip(), "message": msg, "at": time.time()}
 
-    async def tick(self, force=False):
-        p = self.active()
-        if not p:
-            return
-        now = time.time()
-        due = force or (self.immediate_at and now >= self.immediate_at) or (self.dirty and now - self.last_commit_at >= float(p.sync.get("interval", 60)))
+    def _save_batch(self, p, msg):
+        if not os.path.isdir(os.path.join(p.folder, ".git")):
+            raise ValueError("project repository is missing")
+        p.write_readme()
+        return self._commit_now(p, msg)
+
+    async def tick(self, force=False, commit_only=False):
         async with self.lock:
+            p = self.active()
+            if not p:
+                return
+            now = time.time()
+            # Pollers append to the CSV logs even when there are no timeline events.
+            due = (force or (commit_only and self.dirty) or (self.immediate_at and now >= self.immediate_at)
+                   or ((self.dirty or self.bench.session) and now - self.last_commit_at >= float(p.sync.get("interval", 60))))
             if due:
-                self.immediate_at = None
-                self.dirty = False
-                await asyncio.get_running_loop().run_in_executor(None, p.write_readme)
-                await asyncio.get_running_loop().run_in_executor(None, self._commit_now, p, self.message(p))
-            await self.maybe_push(p, force)
-            self.refresh_status(p)
+                msg, events = self.message(p), self.pending
+                self.immediate_at, self.pending, self.dirty = None, [], False
+                saving = asyncio.create_task(asyncio.to_thread(self._save_batch, p, msg))
+                try:
+                    commit = await asyncio.shield(saving)
+                except asyncio.CancelledError:
+                    # A cancelled executor await does not stop git. Finish before releasing the
+                    # lock so the shutdown flush cannot overlap this write or lose the batch.
+                    result, = await asyncio.gather(saving, return_exceptions=True)
+                    if isinstance(result, BaseException):
+                        self.pending = events + self.pending
+                        self.dirty = True
+                    raise
+                except (OSError, ValueError) as exc:
+                    self.pending = events + self.pending
+                    self.dirty = True
+                    self.last_commit_at = now
+                    self.status.update(state="error", error=scrub(str(exc)))
+                    return
+                self.last_commit_at = now
+                if commit:
+                    self.last_commits[p.meta["slug"]] = self.last_commit = commit
+                if self.status["state"] == "error" and not p.sync.get("remote"):
+                    self.status.update(state="local", error=None)
+            if not commit_only:
+                await self.maybe_push(p, force)
+                await asyncio.to_thread(self.refresh_status, p)
 
     async def maybe_push(self, p, force=False):
         remote = p.sync.get("remote")
-        if not remote or p.sync.get("paused") or self.status.get("state") == "diverged":
+        if not remote or p.sync.get("paused") or (self.status.get("state") == "diverged" and not force):
             return
         if not force and time.time() < self.retry_at:
             return
-        ahead = self.ahead(p)
+        ahead = await asyncio.to_thread(self.ahead, p)
         if ahead == 0 and not force:
             return
-        env = {"GIT_ASKPASS": os.path.join(HERE, "askpass.sh"), "BJ_AUTH": p.sync.get("auth") or "", "SSH_ASKPASS": "/usr/bin/false"}
-        rc, out = await asyncio.get_running_loop().run_in_executor(None, lambda: git(p.folder, "push", "-u", "origin", "HEAD:refs/heads/main", env=env, timeout=120))
+        if not remote["url"].startswith("file://") and not p.sync.get("auth"):
+            self.status.update(state="error", error="set a credential before syncing")
+            return
+        rc, url = await asyncio.to_thread(git, p.folder, "remote", "get-url", "--push", "--all", "origin")
+        if rc or url.strip() != remote["url"]:
+            self.status.update(state="error", error="origin changed: link the repository again before syncing")
+            return
+        env = {"GIT_ASKPASS": ASKPASS, "BJ_AUTH": p.sync.get("auth") or "", "SSH_ASKPASS": "/usr/bin/false", "LC_ALL": "C"}
+        rc, out = await asyncio.to_thread(git, p.folder, "-c", "credential.helper=", "push", "-u",
+                                         "origin", "HEAD:refs/heads/main", env=env, timeout=120)
         if rc == 0:
             self.last_push = time.time()
+            self.retry_at = 0
             self.backoff = float(os.environ.get("BJ_SYNC_RETRY_MIN", "15"))
             self.status.update(state="synced", error=None)
             return
@@ -330,7 +446,8 @@ class SyncManager:
         if p.sync.get("paused"):
             self.status["state"] = "paused"
         elif not p.sync.get("remote"):
-            self.status["state"] = "local"
+            if self.status.get("state") != "error":
+                self.status["state"] = "local"
         elif self.status.get("state") not in ("diverged", "offline", "error"):
             self.status["state"] = "synced" if self.status["pending"] == 0 else "pending"
         return self.status
@@ -368,15 +485,20 @@ class SyncManager:
     def set_remote(self, p, owner, name):
         url = f"{GITHUB_GIT}/{owner}/{name}.git"
         rc, _ = git(p.folder, "remote", "get-url", "origin")
-        git(p.folder, "remote", "set-url" if rc == 0 else "add", "origin", url)
+        rc, out = git(p.folder, "remote", "set-url" if rc == 0 else "add", "origin", url)
+        if rc:
+            raise ValueError(f"cannot set remote: {out.strip()[:200]}")
+        self.retry_at = 0
         p.sync["remote"] = {"owner": owner, "name": name, "url": url}
         self.status = {"state": "pending", "error": None, "pending": self.ahead(p)}
 
 
 def write_askpass():
     """GIT_ASKPASS helper (no secrets in it): asks askpass.py, which reads the Keychain or gh at run time."""
-    sh = os.path.join(HERE, "askpass.sh")
-    with open(sh, "w") as f:
-        f.write(f'#!/bin/sh\nexec "{sys.executable}" "{os.path.join(HERE, "askpass.py")}" "$@"\n')
-    os.chmod(sh, 0o700)
-    return sh
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = ASKPASS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, "askpass.py"))} "$@"\n')
+    os.chmod(tmp, 0o700)
+    os.replace(tmp, ASKPASS)
+    return ASKPASS

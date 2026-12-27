@@ -127,6 +127,16 @@ class InputError(ValueError):
     pass
 
 
+def _number(value, name):
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InputError(f"{name} must be a number") from None
+    if not math.isfinite(n) or isinstance(value, bool):
+        raise InputError(f"{name} must be a finite number")
+    return n
+
+
 def normalize_points(points, units, frame, cal):
     """points in units 'norm' | 'px' | 'mm' → normalized. mm: relative to the image's top-left corner."""
     if not isinstance(points, (list, tuple)) or not points:
@@ -136,9 +146,7 @@ def normalize_points(points, units, frame, cal):
     for p in points:
         if not (isinstance(p, (list, tuple)) and len(p) == 2):
             raise InputError("each point is [x, y]")
-        x, y = float(p[0]), float(p[1])
-        if not (math.isfinite(x) and math.isfinite(y)):
-            raise InputError("coordinates must be finite")
+        x, y = _number(p[0], "x"), _number(p[1], "y")
         if units == "norm":
             u, v = x, y
         elif units == "px":
@@ -160,6 +168,25 @@ def normalize_points(points, units, frame, cal):
             raise InputError(f"point ({x}, {y}) {units} is far outside the image")
         out.append([round(u, 9), round(v, 9)])
     return out
+
+
+def translate_points(points, dx, dy, units, frame, cal):
+    """Translate each point in the requested space, including perspective and lens corrections."""
+    dx, dy = _number(dx, "dx"), _number(dy, "dy")
+    if units == "mm":
+        if not cal or not frame or not frame.get("w"):
+            raise InputError("no active calibration for this camera/resolution: mm coordinates refused")
+        w, h = frame["w"], frame["h"]
+        src = [to_px(p, w, h) for p in points]
+        moved = cb.mm_to_px(cal, cb.px_to_mm(cal, src) + [dx, dy])
+        return normalize_points(moved.tolist(), "px", frame, cal)
+    if units == "px":
+        if not frame or not frame.get("w"):
+            raise InputError("pixel coordinates need the live frame size")
+        dx, dy = dx / frame["w"], dy / frame["h"]
+    elif units != "norm":
+        raise InputError("units must be norm, px or mm")
+    return normalize_points([[x + dx, y + dy] for x, y in points], "norm", frame, cal)
 
 
 # ------------------------------------------------------------------ stores
@@ -285,7 +312,9 @@ class Calibrations:
 
     def add(self, camera, w, h, optics, px_len, real_len, unit, author):
         """Two-point calibration from one drawn length (the original API)."""
-        if not (px_len > 0 and real_len > 0):
+        if unit not in ("mm", "um"):
+            raise InputError("unit must be mm or um")
+        if not (math.isfinite(px_len) and math.isfinite(real_len) and px_len > 0 and real_len > 0):
             raise InputError("calibration needs a drawn length > 0 and a real length > 0")
         mm = real_len / 1000.0 if unit == "um" else real_len
         tp = cb.two_point((0.0, 0.0), (float(px_len), 0.0), mm)
@@ -299,6 +328,8 @@ class Calibrations:
         if rec.get("camera") is None:
             rec["camera"] = camera
         rec["author"] = rec.get("author") or author
+        if name is not None and not isinstance(name, str):
+            raise InputError("name must be a string")
         rec["name"] = (name or rec.get("name") or "default").strip()[:40] or "default"
         rec["created_ts"] = time.time()
         rec["created"] = _iso(rec["created_ts"])
@@ -339,7 +370,7 @@ class Calibrations:
         A mismatch never yields mm: the caller shows px only with the reason."""
         c = self.get(self.active) if self.active else None
         if not frame or not frame.get("w"):
-            return c, ("no live camera frame" if c else "no calibration selected")
+            return None, ("no live camera frame" if c else "no calibration selected")
         if not c:
             same = [x for x in self.items if cb.compatible(x, frame.get("camera"), frame["w"], frame["h"])[0]]
             return None, ("not calibrated: calibrate with a grid, a ruler or two points" if not same
@@ -350,28 +381,34 @@ class Calibrations:
                           f"the camera now gives {frame['w']}×{frame['h']} on {frame.get('camera')} — sizes are NOT shown ({why})")
         return c, None
 
+
+def _validate_overlay(kind, points, color, stroke, ttl):
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise InputError(f"kind must be one of {sorted(KINDS)}")
+    n = NPOINTS.get(kind)
+    if n and len(points) != n:
+        raise InputError(f"{kind} needs {n} point(s)")
+    if kind in ("path", "polygon") and len(points) < 2:
+        raise InputError(f"{kind} needs at least 2 points")
+    if not isinstance(color, str) or (color not in COLORS and not re.fullmatch(r"#(?:[0-9a-fA-F]{3}){1,2}", color)):
+        raise InputError(f"color must be one of {sorted(COLORS)} or #rrggbb")
+    stroke = _number(stroke, "stroke")
+    if not 0.5 <= stroke <= 12:
+        raise InputError("stroke must be 0.5..12")
+    if ttl is not None:
+        ttl = _number(ttl, "ttl")
+        if not 0 < ttl <= 86400:
+            raise InputError("ttl must be in (0, 86400] s")
+    return stroke, ttl
+
+
 class Overlays:
     def __init__(self):
         self.items = {}
 
     def add(self, kind, points, author, color="amber", stroke=2, label=None, blink=False, ttl=None, text=None,
             number=None, source="ui", closed=False, oid=None, locked=False, frame=None, visible=True):
-        if kind not in KINDS:
-            raise InputError(f"kind must be one of {sorted(KINDS)}")
-        n = NPOINTS.get(kind)
-        if n and len(points) != n:
-            raise InputError(f"{kind} needs {n} point(s)")
-        if kind in ("path", "polygon") and len(points) < 2:
-            raise InputError(f"{kind} needs at least 2 points")
-        if color not in COLORS and not (isinstance(color, str) and color.startswith("#") and len(color) in (4, 7)):
-            raise InputError(f"color must be one of {sorted(COLORS)} or #rrggbb")
-        stroke = float(stroke)
-        if not 0.5 <= stroke <= 12:
-            raise InputError("stroke must be 0.5..12")
-        if ttl is not None:
-            ttl = float(ttl)
-            if not 0 < ttl <= 86400:
-                raise InputError("ttl must be in (0, 86400] s")
+        stroke, ttl = _validate_overlay(kind, points, color, stroke, ttl)
         if oid is not None and (not isinstance(oid, str) or not re.fullmatch(r"ov_[0-9a-f]{6}", oid) or oid in self.items):
             raise InputError("bad or duplicate overlay id")
         o = {"id": oid or "ov_" + secrets.token_hex(3), "kind": kind, "points": points, "author": (author or "user")[:24],
@@ -386,19 +423,28 @@ class Overlays:
         o = self.items.get(oid)
         if not o:
             raise KeyError(oid)
-        for k in ("points", "color", "stroke", "label", "text", "blink", "visible", "number", "locked"):
-            if k in kw and kw[k] is not None:
-                o[k] = kw[k]
-        if "ttl" in kw and kw["ttl"] is not None:
-            o["expires"] = time.time() + float(kw["ttl"])
+        # Validate the complete candidate before touching shared state. A malformed
+        # shape here would break measurement and all later overlay broadcasts.
+        edit = {k: kw[k] for k in ("kind", "points", "color", "stroke", "number") if k in kw and kw[k] is not None}
+        for k in ("blink", "visible", "locked"):
+            if kw.get(k) is not None:
+                edit[k] = bool(kw[k])
+        for k, limit in (("label", 120), ("text", 200)):
+            if k in kw:
+                edit[k] = str(kw[k])[:limit] if kw[k] else None
+        candidate = {**o, **edit}
+        edit["stroke"], ttl = _validate_overlay(candidate["kind"], candidate["points"], candidate["color"],
+                                                candidate["stroke"], kw.get("ttl"))
+        if ttl is not None:
+            edit["expires"] = time.time() + ttl
+        o.update(edit)
         return o
 
     def move(self, oid, du, dv):
         o = self.items.get(oid)
         if not o:
             raise KeyError(oid)
-        o["points"] = [[round(p[0] + du, 6), round(p[1] + dv, 6)] for p in o["points"]]
-        return o
+        return self.update(oid, points=translate_points(o["points"], du, dv, "norm", None, None))
 
     def delete(self, oid):
         return self.items.pop(oid, None)

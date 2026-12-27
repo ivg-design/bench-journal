@@ -7,6 +7,7 @@ Frames come from the browser window that has the live camera (the same frame_req
 Every calibrate / use / check / correct / delete / recompute is a timeline event.
 """
 import asyncio
+import json
 import math
 import secrets
 import time
@@ -14,6 +15,7 @@ import time
 import cv2
 import numpy as np
 from aiohttp import web
+from api_body import BENCH
 
 import calib as cb
 import overlays as ovl
@@ -25,6 +27,32 @@ PENDING_MAX = 8
 
 
 # ---------------------------------------------------------------------------- helpers
+async def _body(request):
+    b = await body(request)
+    message = None
+    if b.get("name") is not None and not isinstance(b["name"], str):
+        message = "name must be a string"
+    for key in ("save", "plane", "distortion", "snap"):
+        if key in b and not isinstance(b[key], bool):
+            message = f"{key} must be true or false"
+    if message:
+        raise web.HTTPBadRequest(text=json.dumps({"ok": False, "error": "bad_request", "message": message}),
+                                 content_type="application/json")
+    return b
+
+
+def _finite(value, name):
+    n = float(value)
+    if isinstance(value, bool) or not math.isfinite(n):
+        raise ValueError(f"{name} must be a finite number")
+    return n
+
+
+def _same_frame(bench, fr):
+    if bench.frame != fr:
+        raise FrameError(409, "frame_changed", "the camera or resolution changed during detection: try again")
+
+
 def _frame(bench):
     fr = bench.frame or {}
     if not fr.get("w"):
@@ -36,9 +64,7 @@ def _pt(v, units, fr, name):
     """[x, y] in norm (0..1) or px -> source px."""
     if not (isinstance(v, (list, tuple)) and len(v) == 2):
         raise cb.CalibError(f"{name} must be [x, y]")
-    x, y = float(v[0]), float(v[1])
-    if not (math.isfinite(x) and math.isfinite(y)):
-        raise cb.CalibError(f"{name}: coordinates must be finite")
+    x, y = _finite(v[0], name), _finite(v[1], name)
     if units == "norm":
         x, y = x * fr["w"], y * fr["h"]
     elif units != "px":
@@ -54,16 +80,19 @@ def _norm(pts, fr):
 
 async def _gray(bench):
     """The live frame as an 8-bit grey numpy image (decoded in an executor) + the frame meta."""
-    fr = _frame(bench)
+    fr = dict(_frame(bench))
     data = await grab_frame(bench)
+    if not data:
+        raise FrameError(502, "bad_frame", "the microscope window sent an empty frame")
     g = await asyncio.get_running_loop().run_in_executor(
         None, lambda: cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE))
+    _same_frame(bench, fr)
     if g is None:
         raise FrameError(502, "bad_frame", "the microscope window sent an unreadable frame")
     if (g.shape[1], g.shape[0]) != (fr["w"], fr["h"]):
         raise FrameError(409, "frame_changed", f"the frame is {g.shape[1]}×{g.shape[0]} but the camera reports "
                                                f"{fr['w']}×{fr['h']}: the resolution is changing, try again")
-    return g, dict(fr)
+    return g, fr
 
 
 def _err(e):
@@ -72,7 +101,9 @@ def _err(e):
     if isinstance(e, cb.CalibError):
         msg = str(e)
         return jerr(422, "not_found" if msg.startswith("no ") else "bad_calibration", msg)
-    if isinstance(e, (KeyError, TypeError, ValueError, ovl.InputError)):
+    if isinstance(e, cv2.error):
+        return jerr(422, "bad_calibration", "image processing failed: check the frame and target dimensions")
+    if isinstance(e, (KeyError, TypeError, ValueError, OverflowError)):
         return jerr(400, "bad_request", f"{type(e).__name__}: {e}")
     raise e
 
@@ -131,17 +162,26 @@ def default_name(rec):
 
 # ---------------------------------------------------------------------------- calibrate
 async def api_calibrate_grid(request):
-    bench = request.app["bench"]
-    b = await body(request)
+    bench = request.app[BENCH]
+    b = await _body(request)
     try:
         pattern = b.get("pattern", "checker")
-        cols, rows, pitch = int(b["cols"]), int(b["rows"]), float(b["pitch_mm"])
-        model = "plane" if b.get("model") == "plane" or b.get("plane") else "scale"
+        cols, rows = _finite(b["cols"], "cols"), _finite(b["rows"], "rows")
+        if not cols.is_integer() or not rows.is_integer():
+            raise ValueError("grid dimensions must be whole numbers")
+        cols, rows = int(cols), int(rows)
+        pitch = _finite(b["pitch_mm"], "pitch_mm")
+        model = "plane" if b.get("plane") else b.get("model", "scale")
+        if model not in ("scale", "plane") or pattern not in ("checker", "dots"):
+            raise ValueError("model must be scale or plane and pattern must be checker or dots")
         dist = bool(b.get("distortion"))
-        max_pct = float(b.get("max_rms_pct", MAX_RMS_PCT))
+        max_pct = _finite(b.get("max_rms_pct", MAX_RMS_PCT), "max_rms_pct")
+        if pitch <= 0 or max_pct < 0:
+            raise ValueError("pitch_mm must be positive and max_rms_pct non-negative")
         g, fr = await _gray(bench)
         rec = await asyncio.get_running_loop().run_in_executor(
             None, lambda: cb.detect_grid(g, pattern, cols, rows, pitch, model=model, distortion=dist))
+        _same_frame(bench, fr)
     except Exception as e:  # noqa: BLE001
         return _err(e)
     rel_pct = (rec["rms_um"] or 0) / 1000.0 / pitch * 100
@@ -163,15 +203,17 @@ async def api_calibrate_grid(request):
 
 
 async def api_calibrate_ruler(request):
-    bench = request.app["bench"]
-    b = await body(request)
+    bench = request.app[BENCH]
+    b = await _body(request)
     try:
         fr = _frame(bench)
         units = b.get("units", "norm")
-        pitch = float(b["pitch_mm"])
+        pitch = _finite(b["pitch_mm"], "pitch_mm")
         if pitch <= 0:
             raise cb.CalibError("pitch_mm must be > 0")
-        band = float(b.get("band_px") or 12)
+        band = _finite(b.get("band_px", 12), "band_px")
+        if not 0 < band <= max(fr["w"], fr["h"]):
+            raise ValueError("band_px must be positive and fit in the image")
         runs_in = [(_pt(b["p1"], units, fr, "p1"), _pt(b["p2"], units, fr, "p2"))]
         if b.get("p1b") is not None or b.get("p2b") is not None:
             runs_in.append((_pt(b["p1b"], units, fr, "p1b"), _pt(b["p2b"], units, fr, "p2b")))
@@ -180,6 +222,7 @@ async def api_calibrate_ruler(request):
         runs = []
         for a, z in runs_in:
             runs.append(await loop.run_in_executor(None, lambda a=a, z=z: cb.detect_ruler(g, a, z, pitch, band_px=band)))
+            _same_frame(bench, fr)
         for i, r in enumerate(runs):
             if (r.get("spread_pct") or 0) > MAX_SPREAD_PCT:
                 raise cb.CalibError(f"{'second' if i else 'first'} ruler run: tick spread {r['spread_pct']:.1f} % of the period "
@@ -199,8 +242,8 @@ async def api_calibrate_ruler(request):
 
 
 async def api_calibrate_two_point(request):
-    bench = request.app["bench"]
-    b = await body(request)
+    bench = request.app[BENCH]
+    b = await _body(request)
     try:
         fr = _frame(bench)
         units = b.get("units", "norm")
@@ -209,13 +252,25 @@ async def api_calibrate_two_point(request):
             if preset not in cb.PRESETS:
                 raise cb.CalibError(f"unknown preset {preset!r}: see GET /api/scope/calibration/presets")
             length = cb.PRESETS[preset]
+        elif b.get("length_mm") is not None:
+            length = _finite(b["length_mm"], "length_mm")
         else:
-            length = float(b["length_mm"]) if b.get("length_mm") is not None else float(b["length"]) / (1000.0 if b.get("unit") == "um" else 1.0)
+            if b.get("unit", "mm") not in ("mm", "um"):
+                raise ValueError("unit must be mm or um")
+            length = _finite(b["length"], "length") / (1000.0 if b.get("unit") == "um" else 1.0)
         if not length > 0:
             raise cb.CalibError("length_mm must be > 0")
         pairs = [(_pt(b["p1"], units, fr, "p1"), _pt(b["p2"], units, fr, "p2"))]
-        for k, r in enumerate(b.get("repeats") or []):
-            a, z = (r.get("p1"), r.get("p2")) if isinstance(r, dict) else (r[0], r[1])
+        repeats = b.get("repeats", [])
+        if not isinstance(repeats, list):
+            raise ValueError("repeats must be a list of point pairs")
+        for k, r in enumerate(repeats):
+            if isinstance(r, dict):
+                a, z = r["p1"], r["p2"]
+            elif isinstance(r, list) and len(r) == 2:
+                a, z = r
+            else:
+                raise ValueError(f"repeat {k + 1} must have two points")
             pairs.append((_pt(a, units, fr, f"repeat {k + 1} p1"), _pt(z, units, fr, f"repeat {k + 1} p2")))
         snapped = False
         if b.get("snap"):
@@ -228,6 +283,7 @@ async def api_calibrate_two_point(request):
                     out.append((cb.edge_snap(g, a, d), cb.edge_snap(g, z, d)))
                 return out
             pairs = await asyncio.get_running_loop().run_in_executor(None, snap_all)
+            _same_frame(bench, fr)
             snapped = True
         tp = cb.two_point(pairs[0][0], pairs[0][1], length, repeats=[(a, z) for a, z in pairs[1:]])
         rec = cb.record_from_two_point(tp, fr["w"], fr["h"], preset=preset, with_id=False)
@@ -237,7 +293,7 @@ async def api_calibrate_two_point(request):
     # a preset adds its object tolerance
     n = tp["n"]
     pick = math.sqrt(2) / tp["length_px_mean"]
-    rel = math.sqrt(((tp["spread_pct"] / 100) ** 2 + pick ** 2) / n)
+    rel = math.hypot(tp["spread_pct"] / 100, pick) / math.sqrt(n)
     if preset:
         rel = math.hypot(rel, ovl.PRESET_TOL)
     rec["rel_err"] = rel
@@ -259,16 +315,21 @@ async def api_calibrate_two_point(request):
 
 
 async def api_calibration_save(request):
-    bench = request.app["bench"]
-    b = await body(request)
-    p = _pending(bench).pop(b.get("pending_id"), None)
+    bench = request.app[BENCH]
+    b = await _body(request)
+    pid = b.get("pending_id")
+    if not isinstance(pid, str):
+        return jerr(400, "bad_request", "pending_id must be a string")
+    pending = _pending(bench)
+    p = pending.get(pid)
     if not p:
         return jerr(404, "not_found", "no such pending calibration (they are kept 10 minutes)")
     fr = bench.frame or {}
     rec = p["rec"]
-    if fr.get("w") and not cb.compatible(rec, p["camera"], fr["w"], fr["h"])[0]:
-        return jerr(409, "incompatible", "the camera resolution changed since the detection: calibrate again")
+    if fr.get("w") and (p["camera"] != fr.get("camera") or (rec["w"], rec["h"]) != (fr["w"], fr["h"])):
+        return jerr(409, "incompatible", "the camera or resolution changed since detection: return to the original camera or recalibrate")
     c = bench.cals.add_record(rec, p["camera"], author_of(request, b), b.get("name") or p.get("name") or default_name(rec))
+    del pending[pid]
     src = src_of(request, b)
     bench.ensure_session(src, "calibration")
     bench.event("calibration", src, text=f"calibrated ({p['what']}) {_desc(c)}", data={"calibration": ovl.public(c, fr)})
@@ -282,7 +343,7 @@ async def api_presets(request):
 
 
 async def api_calibration_show(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     c = bench.cals.get(request.match_info["id"])
     if not c:
         return jerr(404, "not_found", f"no calibration {request.match_info['id']}")
@@ -299,7 +360,7 @@ async def api_calibration_show(request):
 
 # ---------------------------------------------------------------------------- check / correct
 async def api_calibration_check(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     try:
         fr = _frame(bench)
@@ -316,8 +377,8 @@ async def api_calibration_check(request):
                 return jerr(409, "no_calibration", f"no usable calibration: {why}")
         units = b.get("units", "norm")
         a, z = _pt(b["p1"], units, fr, "p1"), _pt(b["p2"], units, fr, "p2")
-        true_mm = float(b["true_mm"])
-        tol = float(b.get("tol_pct", 1.0))
+        true_mm = _finite(b["true_mm"], "true_mm")
+        tol = _finite(b.get("tol_pct", 1.0), "tol_pct")
         m = cb.measure(cal, "line", [a, z])
         r = cb.check(cal, m["length_mm"], true_mm, tol_pct=tol)
     except Exception as e:  # noqa: BLE001
@@ -326,7 +387,9 @@ async def api_calibration_check(request):
              by=author_of(request, b), calibration_name=cal["name"])
     # within twice the measurement's own 1-sigma uncertainty? then a failed check may be just picking noise
     r["within_uncertainty"] = abs(r["measured_mm"] - true_mm) <= 2 * (m.get("uncertainty_mm") or 0)
+    r["can_correct"] = not r["pass"] and 0.8 <= r["correction_factor"] <= 1.25
     r["suggestion"] = (None if r["pass"] else
+                       "Outside the correction range (0.8–1.25). Recalibrate and check again." if not r["can_correct"] else
                        f"scale × {r['correction_factor']:.5f} would make this length read {true_mm:g} mm. Not applied: "
                        f"apply with POST /api/scope/calibration/correct {{id: {cal['id']}, factor}} or `benchctl scope calibration "
                        f"correct {cal['id']} --factor {r['correction_factor']:.5f}`, or recalibrate.")
@@ -335,7 +398,7 @@ async def api_calibration_check(request):
     bench.ensure_session(src, "calibration check")
     bench.event("calibration", src, text=(f"check {cal['name']}: measured {r['measured_mm']:.4f} mm vs {true_mm:g} mm true → "
                                           f"{'PASS' if r['pass'] else 'FAIL'} ({r['error_pct']:+.2f} %, tol ±{tol:g} %)"
-                                          + ("" if r["pass"] else f"; correction × {r['correction_factor']:.5f} offered, not applied")),
+                                          + (f"; correction × {r['correction_factor']:.5f} offered, not applied" if r["can_correct"] else "")),
                 data={"check": r})
     broadcast_overlays(bench)
     _viz(bench, "check", [a, z], fr, author_of(request, b), extra={"pass": r["pass"]})
@@ -344,16 +407,16 @@ async def api_calibration_check(request):
 
 async def api_calibration_correct(request):
     """Apply a check()'s correction factor EXPLICITLY: a new calibration (the old one is kept)."""
-    bench = request.app["bench"]
-    b = await body(request)
+    bench = request.app[BENCH]
+    b = await _body(request)
     c = bench.cals.get(b.get("id"))
     if not c:
         return jerr(404, "not_found", f"no calibration {b.get('id')}")
     try:
-        f = float(b["factor"])
+        f = _finite(b["factor"], "factor")
         if not (0.8 <= f <= 1.25):
             raise ValueError("factor must be within 0.8..1.25 (a larger error means: recalibrate)")
-    except (KeyError, TypeError, ValueError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         return jerr(400, "bad_request", str(e))
     rec = {k: v for k, v in c.items() if k not in ("id", "checks", "last_check", "created", "created_ts", "author")}
     rec["model"] = ovl.correct_model(c["model"], f)
@@ -369,13 +432,17 @@ async def api_calibration_correct(request):
 
 # ---------------------------------------------------------------------------- recompute
 async def api_calibration_recompute(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     cid = b.get("calibration_id") or bench.cals.active
     cal = bench.cals.get(cid) if cid else None
     if not cal:
         return jerr(409, "no_calibration", "no calibration to recompute with (give calibration_id or select one)")
     ids = b.get("ids") or b.get("overlays")
+    if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
+        return jerr(400, "bad_request", "ids must be a list of overlay IDs")
+    if "all" in b and not isinstance(b["all"], bool):
+        return jerr(400, "bad_request", "all must be true or false")
     if not ids and not b.get("all"):
         return jerr(400, "bad_request", "give ids: [overlay ids] or all: true")
     items = [o for o in bench.overlays.list() if (b.get("all") or o["id"] in ids) and o["kind"] in ovl.MEASURING]

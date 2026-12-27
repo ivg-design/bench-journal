@@ -7,12 +7,15 @@ See docs/CLI.md.
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from http.client import HTTPException
 
 URL = os.environ.get("BENCH_URL", "http://127.0.0.1:8787")
 
@@ -21,26 +24,47 @@ class Out:
     json = False
 
 
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        # Applies to subparsers too. Never accept a prefix for --yes-output-on.
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, message):
+        if Out.json:
+            usage(message)
+        super().error(message)
+
+
 def http(method, path, body=None, raw=False):
-    data = None if body is None else json.dumps(body).encode()
+    try:
+        data = None if body is None else json.dumps(body, allow_nan=False).encode()
+    except ValueError:
+        fail("range", "numeric values must be finite")
     req = urllib.request.Request(URL + path, data=data, method=method,
                                  headers={"Content-Type": "application/json", "X-Author": ARGS.author})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            payload = r.read()
-            if raw:
-                return r.status, payload, dict(r.headers)
-            return json.loads(payload or b"{}")
-    except urllib.error.HTTPError as e:
-        payload = e.read()
-        if raw:
-            return e.code, payload, dict(e.headers)
         try:
-            return json.loads(payload)
-        except Exception:  # noqa: BLE001
-            return {"ok": False, "error": f"http_{e.code}", "message": payload.decode(errors="replace")[:300]}
-    except (urllib.error.URLError, ConnectionError, OSError) as e:
+            response = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            response = e
+        with response:
+            status, payload = response.status, response.read()
+            if raw and status == 200 and payload.startswith(b"\x89PNG\r\n\x1a\n"):
+                return payload, response.headers
+    except (OSError, HTTPException) as e:
         emit({"ok": False, "error": "server_not_running", "message": f"cannot reach {URL}: {e}. Start it: launchctl kickstart gui/$(id -u)/com.ivgdesign.bench-journal"}, code=3)
+    # Handle refusals before commands try to format fields from a successful reply.
+    try:
+        reply = json.loads(payload)
+    except ValueError:
+        reply = None
+    if isinstance(reply, dict) and reply.get("ok") is False:
+        emit(reply)
+    if not 200 <= status < 300:
+        fail(f"http_{status}", payload.decode(errors="replace")[:300] or f"HTTP {status}")
+    if raw or not isinstance(reply, dict) or reply.get("ok") is not True:
+        fail("bad_response", f"invalid server response for {path}")
+    return reply
 
 
 def emit(r, text=None, code=1):
@@ -71,6 +95,26 @@ def fail(code, msg):
     emit({"ok": False, "error": code, "message": msg})
 
 
+def on_off(args, command):
+    if args not in (["on"], ["off"]):
+        usage(command + " on|off")
+    return args[0] == "on"
+
+
+def instrument(kind):
+    state = get("/api/state")[kind]
+    if not state.get("connected"):
+        emit({**state, "ok": False, "error": state.get("error") or "not_connected",
+              "message": state.get("message") or f"{kind} is not connected"})
+    return {"ok": True, **state}
+
+
+def dps_readback(reply):
+    # Direct drivers return these fields at the top level, bridge replies can nest them.
+    st = reply.get("status") or {}
+    return f"{reply.get('vset', st.get('vset'))} V / {reply.get('iset', st.get('iset'))} A"
+
+
 # ---------------------------------------------------------------------------- formatting
 def fmt_status(s):
     d, o = s.get("dps") or {}, s.get("o2") or {}
@@ -98,6 +142,8 @@ def fmt_status(s):
 
 
 def parse_points(text):
+    if not text or not text.strip():
+        usage("expected points as 'x,y x,y …'")
     pts = []
     for tok in re.split(r"\s+|;", text.strip()):
         if not tok:
@@ -150,7 +196,7 @@ def cursor_cmd(chart, op, a):
             body["mode"] = a.cmode
         r = post("/api/chart/cursor", body)
     else:
-        fail("usage", "cursor set|get|off")
+        usage("cursor set|get|off")
     def tf(x):
         if x is None:
             return "—"
@@ -180,7 +226,7 @@ def view_cmd(chart, a):
         if a.ch:
             body["ch"] = ("ch" + str(a.ch).lower().replace("ch", "")) if chart == "scope" else str(a.ch).upper()
     if len(body) == 1:
-        fail("usage", "view --xrange A..B | --yrange LO..HI [--ch N] | --fit | --reset")
+        usage("view --xrange A..B | --yrange LO..HI [--ch N] | --fit | --reset")
     r = post("/api/chart/view", body)
     emit(r, f"{chart} view: {json.dumps({k: v for k, v in body.items() if k != 'chart'})} (display only, the instrument is unchanged)")
 
@@ -193,60 +239,67 @@ def c_status(a):
 def c_dps(a):
     op = a.op
     if op == "status":
-        s = get("/api/state")["dps"]
+        s = instrument("dps")
         emit(s, json.dumps(s.get("status") or s, indent=1))
     elif op == "set":
-        if a.v is None and a.i is None:
-            fail("usage", "dps set --v V and/or --i I")
+        if a.args or (a.v is None and a.i is None):
+            usage("dps set --v V and/or --i I")
         r = post("/api/dps/set", {k: v for k, v in (("v", a.v), ("i", a.i)) if v is not None})
-        emit(r, f"set → read-back {r.get('vset')} V / {r.get('iset')} A")
+        emit(r, f"set → read-back {dps_readback(r)}")
     elif op == "presets":
-        st = (get("/api/state")["dps"].get("status") or {})
+        st = instrument("dps")["status"]
         ps = st.get("presets") or []
         emit({"ok": True, "presets": ps}, "\n".join(f"M{p['n']}  {p['v']} V  {p['i']} A" for p in ps) or "no presets read yet")
     elif op == "preset":
         if a.action == "save":
             if len(a.args) != 3:
-                fail("usage", "dps preset save N V I")
+                usage("dps preset save N V I")
             n, v, i = int(a.args[0]), float(a.args[1]), float(a.args[2])
             r = post("/api/dps/preset/save", {"n": n, "v": v, "i": i})
             emit(r, f"M{n} saved: {v} V / {i} A")
         elif a.action == "load":
+            if len(a.args) != 1:
+                usage("dps preset load N")
             n = int(a.args[0])
-            st = (get("/api/state")["dps"].get("status") or {})
+            st = instrument("dps")["status"]
             p = next((p for p in st.get("presets") or [] if p["n"] == n), None)
             if not p:
                 fail("no_preset", f"M{n} not read yet")
             r = post("/api/dps/set", {"v": p["v"], "i": p["i"], "label": f"recall M{n}"})
-            emit(r, f"M{n} recalled → read-back {r.get('vset')} V / {r.get('iset')} A (output unchanged)")
+            emit(r, f"M{n} recalled → read-back {dps_readback(r)} (output unchanged)")
         else:
-            fail("usage", "dps preset save N V I | dps preset load N")
+            usage("dps preset save N V I | dps preset load N")
     elif op == "protect":
         if len(a.args) != 2:
-            fail("usage", "dps protect ovp|ocp|opp|otp|lvp VALUE")
+            usage("dps protect ovp|ocp|opp|otp|lvp VALUE")
         r = post("/api/dps/protect", {"which": a.args[0], "value": float(a.args[1])})
         emit(r, f"{a.args[0].upper()} → {a.args[1]}  ({json.dumps(r.get('protections'))})")
     elif op == "protections":
-        st = (get("/api/state")["dps"].get("status") or {})
+        st = instrument("dps")["status"]
         pr = {k: st.get(k) for k in ("ovp", "ocp", "opp", "otp", "lvp")}
         emit({"ok": True, "protections": pr, "protection": st.get("protection")}, "  ".join(f"{k.upper()} {v}" for k, v in pr.items()) + f"   state {st.get('protection')}")
     elif op == "metering":
-        r = post("/api/dps/metering", {"on": a.args[:1] == ["on"]})
+        r = post("/api/dps/metering", {"on": on_off(a.args, "dps metering")})
         emit(r, f"Ah/Wh counter {'on (reset)' if r.get('metering') else 'off'}  {r.get('ah')} Ah {r.get('wh')} Wh")
     elif op == "device":
+        if len(a.args) != 2:
+            usage("dps device brightness|volume VALUE")
         r = post("/api/dps/device", {"what": a.args[0], "value": int(a.args[1])})
         emit(r, f"{a.args[0]} → {a.args[1]}")
     elif op == "on":
         if not a.yes_output_on:
             fail("needs_flag", "switching the output ON needs --yes-output-on (two-step: fresh read-back, then ON)")
+        if a.args or any(x is not None for x in (a.v, a.i, a.port, a.backend, a.auto, a.panel_free)):
+            usage("dps on --yes-output-on takes no settings. Use dps set and verify read-back first")
         p = post("/api/dps/prepare_on", {})
-        if not p.get("ok"):
-            emit(p)
-        st = p["status"]
+        token, st = p.get("token"), p.get("status")
+        if (not isinstance(token, str) or not token or not isinstance(st, dict)
+                or any(type(st.get(k)) not in (int, float) or not math.isfinite(st[k]) for k in ("vset", "iset"))):
+            fail("bad_response", "invalid DPS confirmation token or setpoint read-back")
         if not st.get("emulator"):
             print(f"WARNING: REAL SUPPLY {st.get('port')}: Vset {st['vset']} V, Iset {st['iset']} A", file=sys.stderr)
-        r = post("/api/dps/on", {"token": p["token"]})
-        emit(r, f"output ON at {r.get('vset')} V / {r.get('iset')} A ({'emulator' if st.get('emulator') else st.get('port')})")
+        r = post("/api/dps/on", {"token": token})
+        emit(r, f"output ON at {dps_readback(r)} ({'emulator' if st.get('emulator') else st.get('port')})")
     elif op == "off":
         r = post("/api/dps/off", {})
         emit(r, "output OFF")
@@ -277,34 +330,40 @@ def scope_label(lbl, volts=False):
 def c_meter(a):
     op, args = a.op, a.args
     if op == "status":
-        s = get("/api/state")["o2"]
+        s = instrument("o2")
         emit(s, json.dumps(s.get("status") or s, indent=1))
     elif op == "control":
-        r = post("/api/o2/control", {"enabled": args[:1] == ["on"]})
+        r = post("/api/o2/control", {"enabled": on_off(args, "meter control")})
         emit(r, f"2C23T control {'ON' if r.get('enabled') else 'off (read-only)'}")
     elif op == "mode":
+        if len(args) != 1:
+            usage("meter mode dmm|scope|gen")
         r = post("/api/o2/mode", {"mode": args[0]})
         emit(r, f"mode → {r.get('mode')}")
     elif op == "dmm":
         what = args[0] if args else "read"
         if what == "read":
-            m = (get("/api/state")["o2"].get("status") or {}).get("dmm") or {}
-            emit({"ok": True, "dmm": m}, f"{m.get('function')} {m.get('value')} {m.get('unit')}")
+            st = instrument("o2")["status"]
+            m = st.get("dmm")
+            if not m or str(st.get("mode") or "DMM").upper() != "DMM" or (m.get("age_ms") or 0) > 3000:
+                fail("no_data", "no current DMM reading. Check that the 2C23T is in DMM mode")
+            value = m.get("value") if m.get("value") is not None else m.get("raw")
+            emit({"ok": True, "dmm": m}, f"{m.get('function')} {value} {m.get('unit')}")
         elif what == "range":
             fail("unsupported", "the OpenScope firmware ranges automatically: there is no manual range command (use 'meter dmm func AUTO' for auto-detect)")
         elif what in ("func", "hold", "rel"):
-            r = post("/api/o2/dmm", {"what": what, "value": args[1] if len(args) > 1 else "toggle"})
-            emit(r, f"DMM {what} → {args[1] if len(args) > 1 else 'toggle'}  {json.dumps(r.get('dmm_state') or r.get('func'))}")
+            if len(args) != 2:
+                usage("meter dmm func FUNC | hold 1|0|toggle | rel 1|0|toggle")
+            r = post("/api/o2/dmm", {"what": what, "value": args[1]})
+            emit(r, f"DMM {what} → {args[1]}  {json.dumps(r.get('dmm_state') or r.get('func'))}")
         else:
-            fail("usage", "meter dmm read | func FUNC | hold 1|0|toggle | rel 1|0|toggle | range")
+            usage("meter dmm read | func FUNC | hold 1|0|toggle | rel 1|0|toggle | range")
     elif op == "scope" and args[:1] == ["cursor"]:
         cursor_cmd("scope", args[1] if len(args) > 1 else "get", a)
     elif op == "scope" and args[:1] == ["view"]:
         view_cmd("scope", a)
     elif op == "scope" and args[:1] == ["measure"]:
         r = get("/api/o2/measure")
-        if not r.get("ok"):
-            emit(r)
         lines = []
         def f(x, unit, scale=1, fmt="{:.4g}"):
             return "—" if x is None else (fmt.format(x * scale) + " " + unit)
@@ -321,6 +380,8 @@ def c_meter(a):
         emit(r, "\n".join(lines) + f"\n(frame age {r.get('age_s')} s)")
     elif op == "scope":
         what = args[0]
+        if len(args) != {"tb": 2, "vdiv": 3, "coup": 3, "ch": 3}.get(what, 1):
+            usage(f"unexpected number of arguments for meter scope {what}")
         body = {"what": what}
         if what in ("run", "stop", "single", "auto"):
             pass
@@ -333,12 +394,16 @@ def c_meter(a):
         elif what == "ch":
             body["ch"] = int(args[1]); body["value"] = {"on": 1, "off": 0}.get(args[2].lower(), args[2])
         elif what == "trig":
+            aliases = {"mode": {"auto": 0, "normal": 1, "norm": 1, "single": 2, "free": 3},
+                       "edge": {"rise": 0, "rising": 0, "fall": 1, "falling": 1}}
             for k in ("mode", "src", "edge", "level"):
                 v = getattr(a, k, None)
                 if v is not None:
-                    body[k] = {"auto": 0, "normal": 1, "norm": 1, "single": 2, "free": 3, "rise": 0, "rising": 0, "fall": 1, "falling": 1}.get(str(v).lower(), int(v) if str(v).isdigit() else v)
+                    body[k] = int(aliases.get(k, {}).get(v.lower(), v))
+            if len(body) == 1:
+                usage("meter scope trig requires --mode, --src, --edge or --level")
         else:
-            fail("usage", "meter scope run|stop|single|auto | tb +|-|VALUE (1ms) | vdiv CH +|-|VALUE (500mV) | coup CH ac|dc | ch CH on|off | trig [--mode] [--src] [--edge] [--level]")
+            usage("meter scope run|stop|single|auto | tb +|-|VALUE (1ms) | vdiv CH +|-|VALUE (500mV) | coup CH ac|dc | ch CH on|off | trig [--mode] [--src] [--edge] [--level]")
         r = post("/api/o2/scope", body)
         ss = r.get("scope_state") or {}
         lb = r.get("settings") or {}
@@ -347,13 +412,17 @@ def c_meter(a):
                 f"trig mode {ss.get('trigMode')} src {ss.get('trigSrc')} edge {ss.get('trigEdge')} level {ss.get('trigLevel')}, {'running' if ss.get('running') else 'stopped'}")
     elif op == "gen":
         what = args[0] if args else "state"
+        if args and len(args) != (1 if what.lower() in ("state", "run", "on", "stop", "off") else 2):
+            usage("meter gen [state | run | stop | wave NAME | freq HZ | amp V | duty PCT]")
         body = {"action": what}
         if len(args) > 1:
             body["value"] = args[1]
         if what == "offset":
             fail("unsupported", "the OpenScope firmware has no generator offset command")
         r = post("/api/o2/gen", body)
-        g = r.get("gen") or {}
+        g = r.get("gen")
+        if not g or r.get("readback") is False:
+            fail("no_readback", "generator state unknown. A sent command may have taken effect")
         emit(r, f"generator {'RUN' if g.get('running') else 'stopped'} {g.get('wave_name')} {g.get('freq_hz')} Hz {g.get('amp_v')} V")
     elif op == "capture":
         r = post("/api/o2/capture", {"label": a.label})
@@ -466,7 +535,7 @@ def c_calibration(a, args):
         lines.append(f"active: {(r.get('resolved') or {}).get('id') or r.get('active')}" + (f"  WARNING: {r['warning']}" if r.get("warning") else ""))
         emit(r, "\n".join(lines))
     elif what == "use":
-        if len(args) < 2:
+        if len(args) != 2 or not args[1].strip():
             usage("scope calibration use ID|none")
         r = post("/api/scope/calibration/use", {"id": None if args[1] == "none" else args[1]})
         emit(r, f"active calibration {r.get('active')}" + (f"  [{', '.join(r['flags'])}]" if r.get("flags") else "")
@@ -507,12 +576,15 @@ def c_calibration(a, args):
         c = r.get("calibration") or {}
         emit(r, f"new calibration {c.get('id')} {c.get('name')}: {fmt_scale(c)} (from {c.get('corrected_from')} × {a.factor})")
     elif what == "delete":
-        if len(args) < 2:
+        if len(args) != 2 or not args[1].strip():
             usage("scope calibration delete ID")
         r = http("DELETE", f"/api/scope/calibrations/{args[1]}")
         emit(r, f"deleted {args[1]}")
     elif what == "recompute":
-        body = {"all": True} if a.all or not a.ids else {"ids": [x for x in a.ids.split(",") if x]}
+        ids = [s.strip() for s in (a.ids or "").split(",") if s.strip()]
+        if a.ids is not None and (a.all or not ids):
+            usage("scope calibration recompute [--all | --ids ID,ID]")
+        body = {"ids": ids} if ids else {"all": True}
         if a.id:
             body["calibration_id"] = a.id
         r = post("/api/scope/calibration/recompute", body)
@@ -572,9 +644,8 @@ def c_scope(a):
             o = r.get("overlay") or {}
             emit(r, f"{o.get('id')}  {kind} by {o.get('author')}" + (f"  = {o['measure_text']}" if o.get("measure_text") else ""))
         elif what in ("list", "measurements"):
-            r = get("/api/scope/overlays" + (f"?author={a.only}" if a.only else ""))
-            lines = [f"{o['id']}  {o['kind']:<9} {o['author']:<7} {o.get('measure_text') or '':<22} {o.get('label') or o.get('text') or ''}"
-                     + (f"  (expires in {o['expires'] - time.time():.0f} s)" if o.get("expires") else "") for o in r.get("items", [])]
+            query = urllib.parse.urlencode({"author": a.only}) if a.only else ""
+            r = get("/api/scope/overlays" + ("?" + query if query else ""))
             lines = [f"{o['id']}  {o['kind']:<9} {o['author']:<7} {o.get('measure_text_u') or o.get('measure_text') or '':<32} {o.get('label') or o.get('text') or ''}"
                      + (f"  (expires in {o['expires'] - time.time():.0f} s)" if o.get("expires") else "") for o in r.get("items", [])]
             cal = r.get("calibration")
@@ -598,31 +669,44 @@ def c_scope(a):
             r = http("DELETE", f"/api/scope/overlays/{args[1]}")
             emit(r, f"deleted {args[1]}")
         elif what == "clear":
+            if len(args) != 1 or (a.only is not None and (not a.only.strip() or a.agents)):
+                usage("scope overlay clear [--only AUTHOR | --agents]")
             body = {"agents_only": bool(a.agents)}
             if a.only:
                 body["author_filter"] = a.only
             r = post("/api/scope/overlays/clear", body)
             emit(r, f"cleared {len(r.get('cleared', []))}")
         else:
-            fail("usage", "scope overlay add KIND --points ... | list | move ID --dx --dy | update ID ... | delete ID | clear [--only AUTHOR | --agents]")
+            usage("scope overlay add KIND --points ... | list | move ID --dx --dy | update ID ... | delete ID | clear [--only AUTHOR | --agents]")
     elif op == "frame":
-        st, data, hdr = http("POST", "/api/scope/frame", {"with_overlays": bool(a.with_overlays), "author": ARGS.author}, raw=True)
-        if not data.startswith(b"\x89PNG"):
-            emit(json.loads(data or b'{"ok": false, "error": "no_frame"}'))
+        data, hdr = http("POST", "/api/scope/frame", {"with_overlays": bool(a.with_overlays), "author": ARGS.author}, raw=True)
+        try:
+            meta = json.loads(hdr.get("X-Frame-Meta") or "{}")
+        except ValueError:
+            fail("bad_response", "invalid frame metadata")
+        if not isinstance(meta, dict):
+            fail("bad_response", "invalid frame metadata")
         out = a.output or "frame.png"
-        with open(out, "wb") as f:
-            f.write(data)
-        meta = json.loads(hdr.get("X-Frame-Meta") or "{}")
+        try:
+            with open(out, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            fail("file_error", str(e))
         cal = meta.get("calibration")
         emit({"ok": True, "file": os.path.abspath(out), **meta},
              f"{os.path.abspath(out)}  {meta.get('w')}×{meta.get('h')}  {meta.get('camera')}  calibration: "
              + (f"{cal.get('name') or cal.get('optics')} {fmt_scale(cal)}" if cal else f"none ({meta.get('calibration_warning')})"))
     elif op == "point":
-        r = post("/api/scope/point", {"x": a.x, "y": a.y, "units": a.units, "label": a.label, "ttl": a.ttl, "number": a.number})
+        if a.x is None or a.y is None:
+            usage("scope point --x X --y Y")
+        body = {"x": a.x, "y": a.y, "units": a.units, "label": a.label, "number": a.number}
+        if a.ttl is not None:
+            body["ttl"] = a.ttl
+        r = post("/api/scope/point", body)
         o = r.get("overlay") or {}
         emit(r, f"{o.get('id')} pin {o.get('number')} at {a.x},{a.y} {a.units}" + (" (followed: microscope focused)" if r.get("followed") else ""))
     elif op == "follow":
-        r = post("/api/ui", {"follow_agent": args[:1] == ["on"]})
+        r = post("/api/ui", {"follow_agent": on_off(args, "scope follow")})
         emit(r, f"follow agent {'on' if r.get('follow_agent') else 'off'}")
 
 
@@ -647,7 +731,7 @@ def c_marker(a):
         emit(r, f"deleted {args[0]}")
     elif op == "delta":
         r = get(f"/api/chart/delta?a={args[0]}&b={args[1]}")
-        emit(r, "  ".join(f"{k} {v:.6g}" for k, v in r.items() if isinstance(v, float)))
+        emit(r, "  ".join(f"{k} {v:.6g}" for k, v in r.items() if type(v) in (float, int)))
     elif op == "level":
         r = post("/api/chart/level", {"chart": args[0], "y": float(args[1]), "label": a.label})
         emit(r, f"level {args[1]} on {args[0]}")
@@ -667,7 +751,7 @@ def c_chart(a):
         r = post("/api/chart/view", body)
         emit(r, f"{chart} Y → {y}")
     elif op == "hold":
-        r = post("/api/chart/view", {"chart": chart, "hold": args[1] == "on"})
+        r = post("/api/chart/view", {"chart": chart, "hold": on_off(args[1:], "chart hold CHART")})
         emit(r, f"{chart} hold {args[1]}")
     elif op == "reset":
         r = post("/api/chart/view", {"chart": chart, "reset": True})
@@ -688,7 +772,7 @@ def c_chart(a):
         view_cmd(chart, a)
     elif op == "annotate":
         if not a.range or ".." not in a.range:
-            fail("usage", "chart annotate CHART --range T0..T1 --label TEXT")
+            usage("chart annotate CHART --range T0..T1 --label TEXT")
         t0, t1 = (parse_t(x, chart) for x in a.range.split(".."))
         r = post("/api/chart/annotate", {"chart": chart, "t0": t0, "t1": t1, "label": a.label})
         emit(r, f"{(r.get('annotation') or {}).get('id')} range on {chart}")
@@ -739,7 +823,7 @@ def c_view(a):
             lay = r.get("layout") or {}
             emit(r, f"layout: main {lay.get('main')}, pips {fmt_pips(lay.get('pips', []))}")
         else:
-            fail("usage", "view layout get | set [--main SRC] [--pip SPEC] [--label TEXT] [--show]")
+            usage("view layout get | set [--main SRC] [--pip SPEC] [--label TEXT] [--show]")
     elif op == "preset":
         act = args[0] if args else "list"
         if act == "list":
@@ -750,7 +834,7 @@ def c_view(a):
             r = post(f"/api/view/preset/{act}", {"name": name, "default": bool(a.default)})
             emit(r, f"preset {act}: {name}")
         else:
-            fail("usage", "view preset list | save NAME [--default] | use NAME | default NAME | delete NAME")
+            usage("view preset list | save NAME [--default] | use NAME | default NAME | delete NAME")
     elif op == "stats":
         r = get("/api/view/stats")
         emit(r, "\n".join(f"{w.get('shell')}: {w.get('fps')} fps (target {w.get('target')}{', reduced' if w.get('reduced') else ''}) {w.get('w')}×{w.get('h')} {w.get('mode')}{' REC' if w.get('recording') else ''}" for w in r.get("windows", [])) or "no window is rendering the composite")
@@ -780,7 +864,9 @@ def c_project(a):
     if op == "create":
         r = post("/api/project/create", {"name": " ".join(args)})
     elif op == "use":
-        r = post("/api/project/use", {"slug": (args[0] if args and args[0] != "none" else None)})
+        if len(args) != 1 or not args[0].strip():
+            usage("project use SLUG|none")
+        r = post("/api/project/use", {"slug": args[0] if args[0] != "none" else None})
     else:
         r = get("/api/project")
     p = r.get("project")
@@ -833,6 +919,8 @@ def c_session(a):
         r = post("/api/session/start", {"name": " ".join(a.args)})
         emit(r, f"session {r.get('session', {}).get('folder')}")
     elif op == "stop":
+        if a.args:
+            usage("session stop takes no session ID")
         r = post("/api/session/stop", {})
         emit(r, f"stopped {r.get('session', {}).get('folder')}")
     elif op == "export":
@@ -860,6 +948,8 @@ def c_checklist(a):
                              + "".join(f"\n        {c['id']}: {(ss.get('checks') or {}).get(c['id'], {}).get('value', '—')} {c['unit']}  (expect {c.get('expect_text', '')})" for c in s.get("checks", [])))
         emit(r, "\n".join(lines))
     elif op == "reading":
+        if len(args) != 2 or a.live == (a.value is not None) or (a.live and a.unit):
+            usage("checklist reading STEP CHECK (--live | --value V [--unit UNIT])")
         step, check = args[0], args[1]
         body = {"step": step, "check": check, "source": "live" if a.live else "manual"}
         if not a.live:
@@ -876,12 +966,14 @@ def c_checklist(a):
         r = post("/api/checklist/step", {"step": args[0], "verdict": None if args[1] == "clear" else args[1]})
         emit(r, f"{args[0]} verdict {args[1]}")
     elif op == "note":
+        if len(args) < 2:
+            usage("checklist note STEP TEXT")
         r = post("/api/checklist/step", {"step": args[0], "note": " ".join(args[1:])})
         emit(r, f"{args[0]} note saved")
 
 
 def build():
-    p = argparse.ArgumentParser(prog="benchctl", description="Bench Journal CLI (see docs/CLI.md)")
+    p = Parser(prog="benchctl", description="Bench Journal CLI (see docs/CLI.md)")
     p.add_argument("--json", action="store_true", help="print the server's JSON reply")
     p.add_argument("--author", default=os.environ.get("BENCH_AUTHOR", "agent"), help="who you are, as shown in the timeline (default agent)")
     p.add_argument("--url", default=URL)
@@ -983,10 +1075,8 @@ if __name__ == "__main__":
         else:
             argv.append(sys.argv[k])
             k += 1
-    try:
-        ARGS = parser.parse_args(argv)
-    except SystemExit as e:
-        sys.exit(2 if e.code else 0)
+    Out.json = "--json" in argv
+    ARGS = parser.parse_args(argv)
     URL = ARGS.url.rstrip("/")
     Out.json = ARGS.json
     # dps: allow `dps preset save …` / `dps protect ovp 13` (positional action goes into args)
@@ -995,5 +1085,6 @@ if __name__ == "__main__":
     try:
         ARGS.fn(ARGS)
     except (IndexError, ValueError) as e:
-        print(f"benchctl: usage: {e}", file=sys.stderr)
-        sys.exit(2)
+        usage(str(e))
+    except KeyError as e:
+        fail("bad_response", f"missing server response field {e}")

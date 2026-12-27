@@ -88,8 +88,9 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
     and offers a correction, which is only applied when you say so.
   - **Profiles:** keep one calibration per optics setting and pick it from the list.
   - **Safeguards:** the chip in the header always names the active calibration. If the camera or resolution
-    doesn't match it, sizes are shown in pixels with a warning, never as a wrong mm value. Digital zoom never
-    affects calibration; the microscope's own zoom ring does, so pick the matching profile or calibrate again.
+    doesn't match it, the app shows pixels and a warning. Two cameras with the same label and resolution
+    can look identical to the app. Check a known length after swapping cameras or changing optical zoom.
+    Digital zoom leaves calibration unchanged.
 - **Snapshot:** two PNGs at full camera resolution, one clean and one with overlays and the scale bar. Every
   measurement goes into the timeline.
 - **Record:** MP4 (H.264) in the desktop app and Chrome, WebM elsewhere.
@@ -112,6 +113,9 @@ here too.
 - `markers.json` and `checklist.json`;
 - folders `images/`, `scope/`, `charts/` and `video/`.
 
+Stop video recording and let scope captures finish before stopping the session. Stop the current session
+before starting another or changing projects. Inside a project, sessions and reports live under its folder.
+
 Anything saved with no session running starts one named `quick`. **Export** writes `report.md` and `report.html`
 (plots, images, the timeline with overlays, markers and measurements, and the checklist) into the report folder
 (default `~/Bench Sessions/reports/`; set `report_dir` in config.json).
@@ -120,6 +124,9 @@ Anything saved with no session running starts one named `quick`. **Export** writ
 The checklist in the Journal drawer is bound to the running session. Each step cites a source document and line
 range. Readings can be typed in or taken live from the DPS or the DMM. Each one is judged pass or fail against the
 limits in the checklist file; suggested supply settings are copy-only, so the checklist never writes to the supply.
+
+Limits include their endpoints unless the check specifies `exclusive_min` or `exclusive_max`. A relative
+check needs the reference reading first.
 
 The bundled example is `checklist/example-first-power-up.json`. For your own:
 1. Copy the example and its source document.
@@ -138,13 +145,15 @@ the Journal drawer.
   A third button, sign-in with GitHub's device code, appears only if you set an OAuth app client id (with device
   flow enabled) as `oauth_client_id` in config.json. Bench Journal ships without one.
 
-  A pasted or signed-in token is stored in the macOS Keychain only. It is never shown again, logged or written to
-  a file.
+  Projects using a Keychain token share one entry. Replacing or removing the token affects all of them.
+  The drawer shows only its last four characters. Removing the `gh` login from a project leaves the shared
+  token and the CLI's login intact.
 - **Remote:** create a new repository (**private** unless you confirm public) or link an existing one.
 - **Status:** the header chip shows synced, pending, offline or diverged.
 - **Diverged remote:** sync stops and shows what happened. It never force-pushes.
 - **Content:** choose what to sync (session, events, CSV, checklist, images, scope, reports). Videos are off by
-  default and go through Git LFS when on.
+  default and go through Git LFS when on. Excluding a category removes its tracked files from the next
+  commit. Local files and earlier commits keep their copies. Check reports separately for embedded images.
 
 ## Configuration
 `~/Library/Application Support/Bench Journal/config.json`, every key optional:

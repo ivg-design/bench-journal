@@ -1,10 +1,13 @@
 // Removing and editing microscope overlays: right-click menu, select + Delete, eraser, lock, undo/redo, agent overlays,
 // hit-test tolerance, composite right-click. Headless Chrome + fake camera, test server.
 import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+import { fileURLToPath } from 'node:url';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'node', 'x.js'));
 const puppeteer = require('puppeteer-core');
+import { requireEmulators } from './require_emulators.mjs';
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
+await requireEmulators(BASE);
 const OUT = process.argv[3] || path.join(HERE, 'run', 'shots2');
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0;
@@ -14,7 +17,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const api = async (p, b, m = 'POST') => (await fetch(BASE + p, { method: m, headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify({ author: 'agent', ...b }) : undefined })).json();
 const ovs = async () => (await api('/api/scope/overlays', null, 'GET')).items;
 
-const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', userDataDir: fs.mkdtempSync('/tmp/bj-ov-'),
+const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-first-run'], defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 } });
 const page = await b.newPage(); const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
 const ev = (fn, ...a) => page.evaluate(fn, ...a);
@@ -31,7 +34,7 @@ try {
   await page.click('[data-tool=line]');
   let a = await scr([0.2, 0.5]), z = await scr([0.5, 0.5]);
   await page.mouse.move(a[0], a[1]); await page.mouse.down(); await page.mouse.move(z[0], z[1], { steps: 6 }); await page.mouse.up(); await sleep(700);
-  await api('/api/scope/overlays', { kind: 'arrow', points: [[0.7, 0.2], [0.6, 0.35]], color: 'attention', label: 'look', author: 'agent' }); await sleep(600);
+  await api('/api/scope/overlays', { kind: 'arrow', points: [[0.7, 0.2], [0.6, 0.35]], color: 'attention', label: 'look', author: 'agent', blink: true, ttl: 600 }); await sleep(600);
   let L = await ovs(); const line = L.find((o) => o.kind === 'line'), arrow = L.find((o) => o.kind === 'arrow');
   check('setup: user line + agent arrow', line && line.author === 'user' && arrow && arrow.author === 'agent');
   await page.click('[data-tool=select]');
@@ -67,6 +70,10 @@ try {
   check('removal logged: "user removed agent\'s arrow"', evs.some((e) => e.type === 'overlay' && /user removed agent's arrow/.test(e.text || '')), (evs.filter((e) => e.type === 'overlay').pop() || {}).text);
   await page.keyboard.down('Meta'); await page.keyboard.press('z'); await page.keyboard.up('Meta'); await sleep(700);
   check('undo restores the agent arrow under author "agent"', (await ovs()).some((o) => o.id === arrow.id && o.author === 'agent' && o.label === 'look'));
+  const restored = (await ovs()).find((o) => o.id === arrow.id);
+  check('undo preserves blink and the original expiry time', restored.blink && Math.abs(restored.expires - arrow.expires) < 1);
+  await ev(async (id) => { await BJ.camOps.patchOverlay(BJ.ov.items.find((o) => o.id === id), { label: 'temporary' }); await BJ.camOps.undo(); }, line.id);
+  check('undoing the first label restores an unlabeled line', !(await ovs()).find((o) => o.id === line.id).label);
 
   log('\n== lock; eraser');
   await page.mouse.click(mid[0], mid[1], { button: 'right' }); await sleep(250); await clickMenu('lock'); await sleep(600);

@@ -14,6 +14,7 @@ benchctl / agents (HTTP) ───────────────┘     �
 | File | What |
 |---|---|
 | `app.py` | the aiohttp app: pollers for both instruments, sessions and the timeline, DPS and 2C23T endpoints, WebSocket push |
+| `api_body.py` | application key, shared decoding and validation of HTTP and WebSocket JSON objects |
 | `extras.py` | everything else on the HTTP side: backends and links, settings, chart markers/cursors/views, overlays, calibrations, frames, composite, projects and sync endpoints |
 | `config.py` | paths and user settings: `BJ_STATE_DIR` or `~/Library/Application Support/Bench Journal/`, `config.json`, sessions and report folders, user name |
 | `guards.py` | DPS-150 guards, used by every path that writes to the supply |
@@ -39,7 +40,7 @@ and a change in a window is visible to agents.
   and buttons keep working between exchanges.
 
 ## Web UI (`static/`)
-Vanilla ES modules, no build step: `core.js` (namespace, API, WebSocket bus, layout modes, keys), `charts.js` (the
+Classic scripts load in order and share the `BJ` object. There is no bundling step. The scripts include `core.js` (namespace, API, WebSocket bus, layout modes, keys), `charts.js` (the
 uPlot chart box with markers, cursors, zoom, range strip; also renders offscreen for the composite), `dps.js`,
 `o2.js`, `cam.js` (camera canvas, overlays, calibration, snapshots, recording), `composite.js`, `journal.js`,
 `sync.js`. Vendored: uPlot, Geist fonts.
@@ -48,7 +49,14 @@ uPlot chart box with markers, cursors, zoom, range strip; also renders offscreen
 Tauri 2 with the Rust toolchain pinned in `rust-toolchain.toml`. It loads `http://127.0.0.1:8787` (a waiting page
 in `dist/` until the server answers; it kicks the LaunchAgent if needed) and adds pop-out windows and a window
 snapshot command (WKWebView `takeSnapshot`, so no Screen Recording permission is needed). Hardened runtime with the
-camera and microphone entitlements; ad-hoc signed.
+camera and microphone entitlements and an ad-hoc signature. On macOS 14 and newer the shell disables WebKit
+background throttling for the main window and pop-outs so a covered view can still handle server requests.
+This can increase resource use while the app is in the background.
+
+The repository contains the runtime artwork. To refresh it from the approved `logo/delivery/` package, run
+`npm ci` in `desktop/`, then `python3 desktop/icon/make_icon.py` at the repository root. The script preserves
+the supplied macOS icon sizes and copies the web and documentation assets. Rebuild the shell after changing
+bundled resources. Reports embed a copy of the masthead so they can be opened offline.
 
 ## Composite
 One 1920×1080 canvas draws the chosen sources (the camera with its overlays, and offscreen mirror charts) as a main

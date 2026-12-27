@@ -13,7 +13,8 @@ def _cross(t0, v0, t1, v1, level):
 
 
 def measure(t, v, min_span=None):
-    pts = [(a, b) for a, b in zip(t or [], v or []) if b is not None and a is not None]
+    pts = [(a, b) for a, b in zip(t or [], v or [])
+           if a is not None and b is not None and math.isfinite(a) and math.isfinite(b)]
     n = len(pts)
     out = {"n": n, "vpp": None, "vrms": None, "vavg": None, "vmax": None, "vmin": None, "freq": None, "period": None,
            "duty_pos": None, "duty_neg": None, "rise": None, "fall": None, "cycles": 0, "dt": None}
@@ -22,6 +23,8 @@ def measure(t, v, min_span=None):
     ys = [p[1] for p in pts]
     vmax, vmin = max(ys), min(ys)
     out.update(vmax=vmax, vmin=vmin, vpp=vmax - vmin, vavg=sum(ys) / n, vrms=math.sqrt(sum(y * y for y in ys) / n))
+    if any(a[0] >= b[0] for a, b in zip(pts, pts[1:])):
+        return out  # keep amplitude measurements when the timebase is unknown
     dt = (pts[-1][0] - pts[0][0]) / (n - 1)
     out["dt"] = dt
     span = vmax - vmin
@@ -47,19 +50,18 @@ def measure(t, v, min_span=None):
             (ta, va), (tb, vb) = pts[j - 1], pts[j]
             (rises if new == "high" else falls).append(_cross(ta, va, tb, vb, mid))
         state = new
-    if len(rises) >= 2:
-        cycles = len(rises) - 1
-        period = (rises[-1] - rises[0]) / cycles
-        out.update(cycles=cycles, period=period, freq=1.0 / period if period > 0 else None)
-        # duty over the whole cycles between the first and last rising crossings
-        hi_time = 0.0
-        for r in rises[:-1]:
-            f = next((x for x in falls if x > r), None)
-            if f is not None and f < r + period * 1.5:
-                hi_time += min(f - r, period)
-        if hi_time > 0:
-            d = 100.0 * hi_time / (rises[-1] - rises[0])
-            out.update(duty_pos=d, duty_neg=100.0 - d)
+    # Three crossings of the same polarity enclose two complete cycles.
+    # Count high time inside each real cycle, including irregular pulse trains.
+    starts, opposite = (rises, falls) if len(rises) >= len(falls) else (falls, rises)
+    cycles = out["cycles"] = max(0, len(starts) - 1)
+    if cycles >= 2:
+        elapsed = starts[-1] - starts[0]
+        out.update(period=elapsed / cycles, freq=cycles / elapsed)
+        mids = (x for x in opposite if starts[0] < x < starts[-1])
+        high = sum(mid - start if starts is rises else end - mid
+                   for start, mid, end in zip(starts, mids, starts[1:]))
+        duty = 100.0 * high / elapsed
+        out.update(duty_pos=duty, duty_neg=100.0 - duty)
     # rise / fall time (10–90 %) averaged over resolved edges
     def edge_times(rising):
         res = []
@@ -75,7 +77,7 @@ def measure(t, v, min_span=None):
                 crosses_end = (vc < end_lvl <= vd) if rising else (vc > end_lvl >= vd)
                 if crosses_end:
                     t_end = _cross(tc, vc, td, vd, end_lvl)
-                    if j - k >= 2:          # edge spans ≥ 2 sample intervals: resolvable
+                    if t_end - t_start >= 2 * dt:  # use the interpolated 10–90 % span
                         res.append(t_end - t_start)
                     else:
                         res.append(None)   # faster than the sampling resolves
@@ -86,7 +88,7 @@ def measure(t, v, min_span=None):
     for key, rising in (("rise", True), ("fall", False)):
         e = edge_times(rising)
         good = [x for x in e if x is not None]
-        out[key] = sum(good) / len(good) if good and len(good) >= max(1, len(e) // 2) else None
+        out[key] = sum(good) / len(good) if good and 2 * len(good) >= len(e) else None
         out[key + "_edges"] = len(good)
         out[key + "_unresolved"] = len(e) - len(good)
     return out
@@ -137,6 +139,9 @@ CSV_HEADER = ["t_iso", "t_s", "event", "label", "channel", "enabled", "vdiv", "c
 
 
 def text(meas):
+    def volts(value):
+        return f"{value:.3g} V" if value is not None else "—"
+
     parts = []
     for name in ("ch1", "ch2"):
         b = (meas or {}).get(name) or {}
@@ -145,6 +150,6 @@ def text(meas):
             continue
         c = b["calc"] or {}
         f = (b.get("fw") or {}).get("freq") or c.get("freq")
-        parts.append(f"{name.upper()} Vpp {c.get('vpp') or 0:.3g} V, Vrms {c.get('vrms') or 0:.3g} V, Vavg {c.get('vavg') or 0:.3g} V"
+        parts.append(f"{name.upper()} Vpp {volts(c.get('vpp'))}, Vrms {volts(c.get('vrms'))}, Vavg {volts(c.get('vavg'))}"
                      + (f", f {f:.4g} Hz" if f else "") + (f", duty {c['duty_pos']:.1f} %" if c.get("duty_pos") is not None else ""))
     return "; ".join(parts)

@@ -3,16 +3,19 @@
 Issues and pull requests are welcome.
 
 ## Setup
+Use Python 3.12 or newer with the pinned dependencies.
+
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
 .venv/bin/python -m pytest -q
 ```
 The desktop shell needs Rust (the version in `desktop/rust-toolchain.toml`) and Node; see docs/ARCHITECTURE.md.
 
-The browser suites (`tests/e2e*.mjs`) need Chrome and `npm install` in `tests/node`; set `CHROME` to use another
+The browser suites (`tests/e2e*.mjs`) need Chrome and `npm ci` in `tests/node`; set `CHROME` to use another
 Chrome or Chromium binary. Start a fresh test server for each one with `tests/testserver_up.sh` (port 8788, pty
 emulators), then run for example `node tests/e2e2.mjs`. `node tests/make_screenshots.mjs` regenerates
-`docs/images/` from the emulators and a synthetic camera frame.
+`docs/images/` from the emulators and a synthetic camera frame. The project sync suite uses a fresh local
+repository and intercepts the GitHub CLI status request in Chrome.
 
 ## Rules
 - **Tests never touch real hardware.** Use the pty emulators in `tests/emulators/` and mocks. Driver tests must
@@ -23,5 +26,5 @@ emulators), then run for example `node tests/e2e2.mjs`. `node tests/make_screens
   firmware); protocol facts with attribution are fine. Add any new third-party file to THIRD_PARTY_NOTICES.md.
 - **No personal data** in code, tests, fixtures or screenshots: no usernames, home paths, IPs, hostnames or tokens.
   Screenshots come from the emulators and a fake camera.
-- Python: standard library style, 4 spaces, 120 columns. JS: vanilla ES modules, no build step.
+- Python: standard library style, 4 spaces, 120 columns. JS uses classic scripts loaded in order with a shared `BJ` object. There is no build step.
 - Add a CHANGELOG entry under "Unreleased".

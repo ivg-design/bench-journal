@@ -35,7 +35,9 @@ PTY = re.compile(r"^/dev/ttys\d+$")
 
 @pytest.fixture(autouse=True)
 def _never_a_real_port(monkeypatch):
+    import serial
     real_open = O2C23TDirect._open
+    real_serial_open = serial.Serial.open
 
     def guarded_open(self, port):
         if not PTY.match(str(port)):
@@ -45,7 +47,13 @@ def _never_a_real_port(monkeypatch):
     def no_listing():
         raise AssertionError("SAFETY: tests must not enumerate real serial ports")
 
+    def guarded_serial_open(self):
+        if not PTY.fullmatch(str(self.port)):
+            pytest.exit(f"SAFETY: pyserial asked to open {self.port}, which is not a pty", returncode=99)
+        return real_serial_open(self)
+
     monkeypatch.setattr(O2C23TDirect, "_open", guarded_open)
+    monkeypatch.setattr(serial.Serial, "open", guarded_serial_open)
     monkeypatch.setattr(o2c23t, "list_serial_ports", no_listing)
 
 
@@ -139,6 +147,21 @@ async def test_connect_status_shape(dev, emu):
 
 
 @pytest.mark.asyncio
+async def test_unanswered_handshake_releases_port(emu, monkeypatch):
+    d = O2C23TDirect()
+
+    async def silent(q, prefix):
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(d, "_query_state", silent)
+        r = await d.connect(emu["port"])
+    assert r["error"] == "timeout" and not d.info()["connected"]
+    assert (await d.connect(emu["port"]))["ok"]
+    await d.release()
+
+
+@pytest.mark.asyncio
 async def test_dmm_reading(dev):
     await until(lambda: dev.t["dmm"])
     r = await dev.call({"cmd": "dmm"})
@@ -158,6 +181,7 @@ async def test_mode_switch_confirmed(dev, emu):
     assert {"type": "mode", "value": "SCOPE"} in dev.events
     s = await dev.call({"cmd": "status"})
     assert s["mode"] == "SCOPE" and s["mode_announced"]
+    assert s["scope_state"]["running"] and s["scope_state"]["trigLevel"] == 128
     # Already there: the firmware stays silent; the driver accepts its own announced state.
     r2 = await dev.call({"cmd": "mode", "mode": "SCOPE"})
     assert r2["ok"] and r2["confirmed"] and r2["already"]
@@ -312,6 +336,37 @@ async def test_scope_needs_data(dev):
     assert r["ok"] is False and r["error"] == "no_data"
 
 
+def test_frame_publication_waits_for_matching_enabled_traces():
+    d = O2C23TDirect()
+    d._on_line("$SCOPE,1M,1V,500M,1000,2000,1000,1000,1,1,1")
+    d._on_line("$WAVE,1," + "81" * 300)
+    d._on_line("$WAVE,2," + "82" * 299)
+    assert d._snapshot() is None
+    d._on_line("$WAVE,2," + "82" * 300)
+    old = d._snapshot()
+    assert old["v1"] == "1V" and old["wave2"][0] == 130
+    d._on_line("$SCOPE,2M,5V,1V,500,2000,500,1000,1,1,1")
+    d._on_line("$WAVE,1," + "83" * 300)
+    assert d._snapshot() is old and old["wave1"][0] == 129
+    d._on_line("$WAVE,2," + "84" * 300)
+    snap = d._snapshot()
+    assert snap["tb"] == "2M" and snap["scope"]["ch1_freq_hz"] == 500
+    assert snap["wave1"][0] == 131 and snap["wave2"][0] == 132
+    d._on_line("$SCOPE,2M,5V,1V,0,0,0,0,1,0,0")
+    assert d._snapshot() is None
+
+
+def test_capture_rejects_existing_and_dangling_links(tmp_path):
+    path = tmp_path / "trace.png"
+    target = tmp_path / "F2C23T.bin"
+    path.symlink_to(target)
+    for _ in range(2):
+        with pytest.raises(o2c23t.Refusal, match="refusing to write"):
+            o2c23t.safe_out_path(str(path), ".png")
+        target.write_bytes(b"original")
+    assert target.read_bytes() == b"original"
+
+
 @pytest.mark.asyncio
 async def test_scope_csv_png_and_path_guards(dev, tmp_path):
     from PIL import Image
@@ -321,6 +376,7 @@ async def test_scope_csv_png_and_path_guards(dev, tmp_path):
     csv_p, png_p = tmp_path / "w.csv", tmp_path / "w.png"
     r = await dev.call({"cmd": "scope", "csv": str(csv_p), "png": str(png_p)})
     assert r["ok"] and r["csv"] == str(csv_p) and r["png"] == str(png_p) and "channels" not in r
+    assert r["capture_channels"]["ch1"]["raw"] == dev.t["wave"][1]
     text = csv_p.read_bytes().decode()
     lines = text.split("\r\n")
     assert lines[0] == "Zeit_ns;CH1_mV;CH2_mV" and lines[-1] == "" and len(lines) == 302
@@ -362,7 +418,7 @@ async def test_gen_set_run_stop(dev, emu):
     r = await dev.call({"cmd": "gen", "action": "amp", "value": 1.55})
     assert r["ok"] and r["sent"] == "GEN:AMP:16" and r["gen"]["amp_v"] == 1.6
     r = await dev.call({"cmd": "gen", "action": "duty", "value": 30})
-    assert r["ok"] and r["sent"] == "GEN:DUTY:30"
+    assert r["ok"] and r["sent"] == "GEN:DUTY:30" and r["gen"]["duty_pct"] == 30
     r = await dev.call({"cmd": "gen", "action": "sweep", "values": [1, 500, 100, 20000]})
     assert r["ok"] and r["sent"] == "GEN:SWEEP:1,500,100,20000"
     assert dev.t["genMod"]["sweepMode"] == 1 and dev.t["genMod"]["stopHz"] == 20000
@@ -382,7 +438,9 @@ async def test_gen_refusals_and_offset(dev, emu):
                 {"action": "duty", "value": 0}, {"action": "wave", "value": 16}, {"action": "wave", "value": "saw"},
                 {"action": "sweep", "values": [3, 500, 100, 200]}, {"action": "sweep", "values": [0, 10000, 1, 2]},
                 {"action": "sweep", "values": [0, 1]}, {"action": "fm", "values": [2, 0, 1]},
-                {"action": "fm", "values": [0, 0, 11]}, {"action": "freq", "value": True}):
+                {"action": "fm", "values": [0, 0, 11]}, {"action": "freq", "value": True},
+                {"action": "fm", "values": "101"}, {"action": "sweep", "values": [0.7, 2, 3, 4]},
+                {"action": "freq", "value": 10**400}):
         r = await dev.call({"cmd": "gen", **req})
         assert r["ok"] is False and r["error"] == "range", (req, r)
     off = await dev.call({"cmd": "gen", "action": "offset", "value": 0.5})
@@ -397,6 +455,30 @@ async def test_gen_run_in_dmm_mode_reads_back_stopped(dev):
     # Firmware: gen_running = enabled && mode != DMM. The read-back tells the truth.
     r = await dev.call({"cmd": "gen", "action": "run"})
     assert r["ok"] and r["sent"] == "GEN:RUN" and r["gen"]["running"] is False
+    assert (await dev.call({"cmd": "mode", "mode": "gen"}))["ok"]
+    assert (await dev.call({"cmd": "status"}))["gen"]["running"] is True
+
+
+def test_generator_and_meter_discard_invalid_readings():
+    d = O2C23TDirect()
+    d._on_line("$GEN,not-valid,1,0,10")
+    assert d.t["gen"] is None
+    assert o2c23t.parse_dmm_state("$DMMSTATE,1,1,nan") is None
+    assert o2c23t.parse_dmm_state("$DMMSTATE,0,1,inf") is None
+
+
+def test_emulator_keeps_source_frequency_across_timebase_changes():
+    import scopemeas
+    emu = emu_mod.Emulator(None, None)
+    d = O2C23TDirect()
+    emu.send = d._on_line
+    emu.s["mode"] = "SCOPE"
+    for tb in ("500U", "1M", "2M"):
+        emu.s["tb"] = emu_mod.TBS.index(tb)
+        emu.stream()
+        ch = o2c23t.channel_data(d._snapshot())["ch1"]
+        m = scopemeas.measure([k * ch["dt_s"] for k in range(ch["samples"])], ch["volts"])
+        assert m["freq"] == pytest.approx(1000, rel=0.01)
 
 
 # ---------------------------------------------------------------- keys, query, no raw

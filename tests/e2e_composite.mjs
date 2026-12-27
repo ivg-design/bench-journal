@@ -1,11 +1,14 @@
 // Composite (PiP) view: presets → snapshots, agent overlays inside the composite, tile drag/snap, recording.
 // Headless Chrome with a fake camera against the test server whose drivers are on the pty emulators.
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { requireEmulators } from './require_emulators.mjs';
 import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'node', 'x.js'));
 const puppeteer = require('puppeteer-core');
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
+const st = await requireEmulators(BASE);
 const OUT = process.argv[3] || path.join(HERE, 'run', 'shots2');
 fs.mkdirSync(OUT, { recursive: true });
 const PY = path.join(HERE, '..', '.venv', 'bin', 'python');
@@ -17,12 +20,10 @@ const api = async (p, b, m = 'POST') => (await fetch(BASE + p, { method: m, head
 const near = (a, b, t) => Math.abs(a - b) <= t;
 const png = (f, ...pts) => JSON.parse(execFileSync(PY, ['-c', `import sys,json; from PIL import Image; im=Image.open(sys.argv[1]).convert('RGB'); pts=json.loads(sys.argv[2]); print(json.dumps([im.size]+[im.getpixel(tuple(p)) for p in pts]))`, f, JSON.stringify(pts)], { encoding: 'utf8' }));
 
-let st = await api('/api/state', null, 'GET');
-for (let k = 0; k < 40 && !(st.dps.connected && st.o2.connected); k++) { await sleep(200); st = await api('/api/state', null, 'GET'); }
 if (!(/^\/dev\/ttys/.test(st.dps.status.port) && st.dps.status.emulator && /^\/dev\/ttys/.test(st.o2.status.port))) { log('ABORT: not on the emulators'); process.exit(2); }
 log(`== precheck: DPS ${st.dps.status.port} (emulator), 2C23T ${st.o2.status.port}`);
 
-const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', userDataDir: fs.mkdtempSync('/tmp/bj-comp-'),
+const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-first-run'], defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 } });
 const page = await b.newPage(); const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
 const ev = (fn, ...a) => page.evaluate(fn, ...a);
@@ -33,6 +34,7 @@ try {
   await page.goto(BASE + '/?autocam=1', { waitUntil: 'networkidle0' }); await sleep(3000);
   await page.keyboard.press('4'); await sleep(1500);
   check('key 4 → Composite', await ev(() => document.body.classList.contains('mode-comp') && !!document.getElementById('compCanvas').offsetParent));
+  check('wordmark loaded for the composite header', await ev(() => $('wordmark').complete && $('wordmark').naturalWidth > 0));
 
   log('\n== presets → composite snapshots');
   const presets = (await api('/api/view/preset/list', null, 'GET')).presets;
@@ -68,6 +70,16 @@ try {
   await page.mouse.move(fr.s[0] + fr.f[2] / 2 + 10, fr.s[1] + fr.f[3] / 2 + 40, { steps: 12 }); await page.mouse.up(); await sleep(900);
   let lay = (await api('/api/view/layout', null, 'GET')).current;
   check('dragging the DPS tile to the top-left snaps it to "tl"', lay.pips.find((p) => p.src === 'dps').corner === 'tl', JSON.stringify(lay.pips.find((p) => p.src === 'dps')));
+  const tile = await page.$eval('.pipframe[data-src=dps]', (e) => {
+    const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
+  });
+  await page.mouse.move(...tile); await page.mouse.down();
+  await page.mouse.move(fr.s[0] + fr.s[2] / 2, fr.s[1] + fr.s[3] - 1, { steps: 6 });
+  await page.mouse.up();
+  check('a free tile stays reachable at the bottom edge', await ev(() => {
+    const r = document.querySelector('.pipframe[data-src=dps]').getBoundingClientRect();
+    return Math.abs(r.bottom - $('compFrame').getBoundingClientRect().bottom) < 2;
+  }));
   const lr = await api('/api/view/layout', { pips: lay.pips.map((p) => (p.src === 'dps' ? { ...p, opacity: 0.6 } : p)) });
   check('opacity 0.6 accepted', lr.ok && lr.layout.pips.find((p) => p.src === 'dps').opacity === 0.6);
   const bad = await api('/api/view/layout', { pips: [{ src: 'scope', corner: 'tr' }] });
@@ -77,6 +89,12 @@ try {
   log('\n== composite recording (canvas stream, 2 s chunks)');
   const rs = await api('/api/view/composite', { action: 'record_start', clean_video: true });
   check('record start', rs.ok, `${rs.file && path.basename(rs.file)} ${rs.mime || ''}`);
+  check('session stop cannot discard ongoing video', await ev(() => {
+    $('sessBtn').click();
+    return BJ.comp.recording() && $('toast').textContent === 'Stop the recording first';
+  }));
+  const blocked = await api('/api/session/stop', {});
+  check('server also refuses to discard ongoing video', blocked.error === 'recording_active');
   await sleep(2000);
   // Frame rate while recording, against what this browser can deliver at the moment: a busy machine can hold headless
   // Chrome well under 60 animation callbacks per second, and no page can render faster than that. The composite has to
@@ -95,7 +113,8 @@ try {
   await sleep(1200);
   const re = await api('/api/view/composite', { action: 'record_stop' });
   check('record stop', re.ok && fs.existsSync(re.file), re.file && `${path.basename(re.file)} ${re.bytes} B ${re.seconds} s`);
-  const probe = re.ok ? execFileSync('/bin/sh', ['-c', `ffprobe -v error -show_entries stream=codec_name,width,height -show_entries format=duration -of json "${re.file}"`], { encoding: 'utf8' }) : '{}';
+  check('stop finalizes both recordings before replying', await ev(() => !BJ.comp.recording() && !BJ.cam.recording()) && !(await api('/api/state', null, 'GET')).recording.length);
+  const probe = re.ok ? execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,width,height', '-show_entries', 'format=duration', '-of', 'json', re.file], { encoding: 'utf8' }) : '{}';
   const pj = JSON.parse(probe); const dur = parseFloat((pj.format || {}).duration);
   const vs = (pj.streams || [])[0] || {};
   check('playable video: 1920×1080, duration ≈ 6 s', vs.width === 1920 && vs.height === 1080 && near(dur, 6.2, 1.5), `${vs.codec_name} ${vs.width}×${vs.height} ${dur} s`);

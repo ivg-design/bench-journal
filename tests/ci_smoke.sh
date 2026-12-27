@@ -5,7 +5,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$HERE/.."
 export BJ_TEST_RUN="${BJ_TEST_RUN:-$HERE/run-ci}" BJ_TEST_PORT="${BJ_TEST_PORT:-8790}"; export BENCH_URL=http://127.0.0.1:$BJ_TEST_PORT
 B="$ROOT/bin/benchctl"; fails=0
-trap '[ -f "$BJ_TEST_RUN/server8788.pid" ] && kill "$(cat "$BJ_TEST_RUN/server8788.pid")" 2>/dev/null; "$HERE/emus_down.sh" >/dev/null 2>&1' EXIT
+trap 'bash "$HERE/stop_test_process.sh" "$BJ_TEST_RUN/server8788.pid" "$ROOT/server/app.py"; "$HERE/emus_down.sh" >/dev/null 2>&1' EXIT
 "$HERE/testserver_up.sh" || exit 1
 expect() { # want_exit cmd...
   local want=$1; shift; out=$("$B" "$@" 2>&1); got=$?

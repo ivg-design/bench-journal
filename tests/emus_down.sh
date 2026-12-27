@@ -1,3 +1,5 @@
 #!/bin/bash
-RUN="${BJ_TEST_RUN:-$(cd "$(dirname "$0")" && pwd)/run}"
-for f in dps_emu o2_emu; do [ -f "$RUN/$f.pid" ] && { kill "$(cat "$RUN/$f.pid")" 2>/dev/null; rm -f "$RUN/$f.pid"; }; done; echo "emulators down"
+set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"; RUN="${BJ_TEST_RUN:-$HERE/run}"
+for f in dps_emu o2_emu; do bash "$HERE/stop_test_process.sh" "$RUN/$f.pid" "$RUN/${f}_rx.log"; done
+echo "emulators down"

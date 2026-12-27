@@ -1,9 +1,12 @@
 """Unit tests: checklist definition integrity, units, verdicts, and the no-DPS-write property."""
 import ast
+import json
 import os
 import re
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "server"))
@@ -11,8 +14,6 @@ import checklist as ckl  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 EXAMPLE = os.path.join(ROOT, "checklist", "example-first-power-up.json")
-PRIVATE = os.path.expanduser("~/Library/Application Support/Bench Journal/checklists/first-power-up.json")   # local only
-DEFS = [EXAMPLE] + ([PRIVATE] if os.path.isfile(PRIVATE) else [])
 
 
 def _read(p):
@@ -25,17 +26,14 @@ def _src_path(p):
 
 
 class Definition(unittest.TestCase):
-    """Runs on the bundled example, and on the user's private checklist when it exists (local only)."""
-    def defs(self):
-        return [ckl.load_definition(p) for p in DEFS]
+    """Tests are independent of any personal checklist installed on the host."""
+    def setUp(self):
+        self.d = ckl.load_definition(EXAMPLE)
 
     def test_loads_and_every_step_has_a_source(self):
-        for d in self.defs():
-            self.assertGreaterEqual(sum(len(s["steps"]) for s in d["sections"]), 5)
+        self.assertGreaterEqual(sum(len(s["steps"]) for s in self.d["sections"]), 5)
 
     def test_source_files_exist_and_line_ranges_fit(self):
-      for d in self.defs():
-        self.d = d
         for sec in self.d["sections"]:
             for st in sec["steps"]:
                 p = _src_path(self.d["sources"][st["source"]["doc"]]["path"])
@@ -49,9 +47,7 @@ class Definition(unittest.TestCase):
         self.assertTrue(lines[6].startswith("2. With the board unpowered"), lines[6])
 
     def test_numbers_quoted_from_docs(self):
-      """Every min/max/nominal must literally appear in its source lines (guards against invented limits)."""
-      for d in self.defs():
-        self.d = d
+        """Every min/max/nominal must literally appear in its source lines (guards against invented limits)."""
         for sec in self.d["sections"]:
             for st in sec["steps"]:
                 src = _src_path(self.d["sources"][st["source"]["doc"]]["path"])
@@ -63,16 +59,48 @@ class Definition(unittest.TestCase):
                 items = [(c["id"], k, c.get(k)) for c in st.get("checks", []) for k in ("min", "max", "nominal")]
                 items += [("suggest:" + g["label"], k, g.get(k)) for g in st.get("suggest", []) for k in ("v", "i")]
                 for cid, k, v in items:
-                    if True:
-                        if v is None or v == 0:
-                            continue
-                        v = abs(v)  # '±1.2 %' in the docs gives min -1.2 / max 1.2
-                        forms = {f"{v:g}", f"{v:.2f}", f"{v:.1f}", f"{v:.3f}", str(v).rstrip("0").rstrip(".")}
-                        self.assertTrue(any(f in text for f in forms), f"{st['id']}.{cid} {k}={v} not in {src}:{st['source']['lines']}")
+                    if v is None:
+                        continue
+                    values = [float(x) for x in re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?![\d.])", text)]
+                    self.assertIn(abs(v), values, f"{st['id']}.{cid} {k}={v} not in {src}:{st['source']['lines']}")
+
+    def test_exclusive_limits_match_procedure(self):
+        for step, check, edge, passing in [
+            ("A2", "vin_gnd", 1000, 1001), ("A3", "r33_gnd", 500, 501),
+            ("B2", "iin", 50, 49), ("B4", "ripple", 50, 49),
+            ("B1", "iset", 0.09, 0.10),
+        ]:
+            _, c = ckl.find(self.d, step, check)
+            self.assertEqual(ckl.evaluate(c, edge)[0], "fail")
+            self.assertEqual(ckl.evaluate(c, passing)[0], "pass")
+
+    def test_relative_checks_require_a_compatible_earlier_reading(self):
+        d = self.d
+        step, _ = ckl.find(d, "B3", "v33")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "definition.json"
+            step["checks"].append({"id": "delta", "relative_to": "v33", "unit": "mV", "max": 20})
+            path.write_text(json.dumps(d))
+            s = ckl.ChecklistState(folder, ckl.load_definition(path))
+            with self.assertRaises(ValueError):
+                s.record("B3", "delta", 3310, "mV", {})
+            self.assertFalse(s.data["steps"])
+            s.record("B3", "v33", 3.3, "V", {})
+            delta, _ = s.record("B3", "delta", 3310, "mV", {})
+            self.assertAlmostEqual(delta["compared"], 10)
+            self.assertEqual(delta["verdict"], "pass")
+            for ref, unit in [("delta", "mV"), ("v33", "mA")]:
+                step["checks"][-1].update(relative_to=ref, unit=unit)
+                path.write_text(json.dumps(d))
+                with self.assertRaises(ValueError):
+                    ckl.load_definition(path)
+
+    def test_nonfinite_readings_refused(self):
+        for v in (float("inf"), float("-inf"), float("nan"), True):
+            with self.assertRaises(ValueError):
+                ckl.evaluate({"min": 0}, v)
 
     def test_suggestions_are_data_only(self):
-      for d in self.defs():
-        self.d = d
         for sec in self.d["sections"]:
             for st in sec["steps"]:
                 for s in st.get("suggest", []):

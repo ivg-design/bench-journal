@@ -177,3 +177,31 @@ def test_the_installer_uses_the_helper_and_parses():
     assert "scripts/agent_plist.py" in text and "BJ_LAUNCH_WRAPPER" in text
     assert "cmp -s" not in text                       # no byte comparison of the agent file any more
     assert subprocess.run(["bash", "-n", INSTALL]).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundle tools")
+def test_icon_only_rebuild_and_failed_signature_preserve_existing_app(tmp_path):
+    from pathlib import Path
+    root = Path(HERE).parent
+    source = tmp_path / "source.app"
+    dest = tmp_path / "Bench Journal.app"
+    for bundle in (source, dest):
+        contents = bundle / "Contents"
+        (contents / "Resources").mkdir(parents=True)
+        (contents / "MacOS").mkdir()
+        (contents / "MacOS/bench-journal").write_text("binary")
+        (contents / "Resources/icon.icns").write_text("icon")
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": LABEL}))
+    script = Path(INSTALL).read_text()
+    helpers = script[script.index("build_id()"):script.index('if [ "$SERVER_ONLY" = 0 ]')]
+    args = ["bash", "-c", 'set -euo pipefail\nROOT="$1"; APPDIR="$2"; LABEL="$3";\n' + helpers + """
+codesign() { return 7; }
+original=$(build_id "$4")
+echo changed > "$4/Contents/Resources/icon.icns"
+updated=$(build_id "$4")
+[ "$original" != "$updated" ]
+install_bundle "$4" "$updated"
+""", "test", root, dest, LABEL, source]
+    assert subprocess.run(args).returncode == 7
+    assert (dest / "Contents/Resources/icon.icns").read_text() == "icon"
+    assert not list(tmp_path.glob(".bench-journal.*"))

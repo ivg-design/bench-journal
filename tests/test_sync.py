@@ -1,16 +1,29 @@
 """Projects + git sync: local bare repos and a mocked GitHub API only (no real GitHub, no real Keychain)."""
-import asyncio, json, os, subprocess, sys, tempfile, time
+import asyncio, json, os, subprocess, sys, time
+from pathlib import Path
+from types import SimpleNamespace
 import pytest
+from api_body import BENCH
 
 TMP = os.environ["BJ_TEST_TMP"]          # set by conftest.py (temp state, sessions, reports, fake Keychain)
-os.environ.update({
-    "BJ_GITHUB_GIT": "file://" + os.path.join(TMP, "github"), "BJ_SYNC_RETRY_MIN": "0.2",
-})
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 import sync as S  # noqa: E402
 
 FAKE_TOKEN = "ghp_" + "Z9fakeTokenForLeakTest0123456789abcdEF"
+
+
+@pytest.fixture(autouse=True)
+def local_git_only(monkeypatch):
+    # These modules may already be imported by other tests.
+    monkeypatch.setattr(S, "GITHUB_GIT", (Path(TMP) / "github").as_uri())
+    monkeypatch.setattr(S, "GITHUB_API", "http://127.0.0.1:1")
+    monkeypatch.setenv("BJ_SYNC_RETRY_MIN", "0.2")
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setattr(S, "gh_status", lambda: {"available": False})
+    monkeypatch.setattr(S, "gh_token", lambda: None)
 
 
 def sh(*a, cwd=None):
@@ -38,7 +51,7 @@ def bare(owner, name):
 
 def add_session_file(p, rel, text):
     f = os.path.join(p.folder, rel); os.makedirs(os.path.dirname(f), exist_ok=True)
-    open(f, "w").write(text)
+    Path(f).write_text(text)
 
 
 def test_create_initializes_repo_lfs_off():
@@ -95,12 +108,22 @@ def test_divergence_stops_never_forces():
     assert sh("git", "rev-parse", "main", cwd=b) == remote_head         # remote untouched: no force-push
     asyncio.run(m.tick(force=True))
     assert sh("git", "rev-parse", "main", cwd=b) == remote_head and m.status["state"] == "diverged"
+    # A manual fast-forward reconciliation allows Sync now to recover.
+    sh("git", "fetch", "-q", "origin", cwd=p.folder)
+    sh("git", "merge", "-q", "--no-edit", "origin/main", cwd=p.folder)
+    asyncio.run(m.tick(force=True))
+    assert m.status["state"] == "synced"
 
 
 def test_videos_through_lfs_only_when_enabled():
     m, p = mgr("e")
+    attributes = Path(p.folder) / ".gitattributes"
+    attributes.write_text("*.csv text\n")
     p.sync["include"]["videos"] = True; p.write_meta_files()
     assert "filter=lfs" in open(os.path.join(p.folder, ".gitattributes")).read() and "*/video/" not in open(os.path.join(p.folder, ".gitignore")).read()
+    p.sync["include"]["videos"] = False
+    p.write_meta_files()
+    assert attributes.read_text() == "*.csv text\n"
 
 
 def test_scrub():
@@ -115,7 +138,6 @@ def test_http_credentials_and_no_leak(capfd):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     import app as appmod
-    import extras
 
     async def run():
         gh_calls = []
@@ -135,6 +157,13 @@ def test_http_credentials_and_no_leak(capfd):
                 UI = {"X-Bench-UI": "1", "Host": f"127.0.0.1:{appmod.PORT}"}
                 H = {"Host": f"127.0.0.1:{appmod.PORT}"}
                 r = await (await c.post("/api/project/create", json={"name": "Leak test"}, headers=H)).json(); assert r["ok"], r
+                assert (await c.get("/api/sync/now", headers=H)).status == 405
+                assert (await c.get("/api/sync/pause", headers=H)).status == 405
+                before = (await (await c.get("/api/project", headers=H)).json())["project"]["sync"]
+                for bad in [{"interval": "bad"}, {"interval": 20, "include": {"images": False, "other": 1}},
+                            {"include": {"videos": "false"}}, {"include": [1]}]:
+                    assert (await c.post("/api/sync/config", json=bad, headers=H)).status == 400
+                assert (await (await c.get("/api/project", headers=H)).json())["project"]["sync"] == before
                 r = await c.post("/api/sync/credential", json={"auth": "token", "token": FAKE_TOKEN}, headers=H)
                 assert r.status == 403                                              # not from agents/CLI
                 r = await c.post("/api/sync/config", json={"token": FAKE_TOKEN}, headers=H)
@@ -147,8 +176,9 @@ def test_http_credentials_and_no_leak(capfd):
                 assert not r["ok"] and FAKE_TOKEN not in json.dumps(r)                       # error text scrubbed
                 r = await (await c.post("/api/sync/create", json={"owner": "octo-test", "name": "board-leak"}, headers=UI)).json()
                 assert r["ok"], r
-                bench = c.server.app["bench"]
+                bench = c.server.app[BENCH]
                 bench.start_session("leak session", "ui"); bench.event("note", "ui", text="pushed?"); bench.sync.immediate_at = time.time() - 1
+                assert (await c.post("/api/project/create", json={"name": "Other"}, headers=H)).status == 409
                 await bench.sync.tick(); bench.stop_session("ui"); await bench.sync.tick(force=True)
                 st = await (await c.get("/api/sync/status", headers=H)).json()
                 assert st["status"]["state"] == "synced", st
@@ -167,17 +197,14 @@ def test_http_credentials_and_no_leak(capfd):
             if p == os.environ["BJ_TEST_KEYRING_FILE"]:
                 continue
             try:
-                data = open(p, "rb").read()
+                data = Path(p).read_bytes()
             except OSError:
                 continue
             if FAKE_TOKEN.encode() in data:
                 leaks.append(p)
-            if f.endswith((".pack",)):  # git packs are zlib-compressed: also check unpacked objects via git
-                pass
     assert not leaks, leaks
     gitdirs = [r for r, d, _ in os.walk(TMP) if r.endswith(".git") or r.endswith(".git" + os.sep)]
     for g in gitdirs:
-        repo = g if g.endswith(".git") and not os.path.isdir(os.path.join(g, ".git")) else os.path.dirname(g)
         out = subprocess.run(["git", "--git-dir", g, "log", "--all", "-p"], capture_output=True, text=True).stdout
         assert FAKE_TOKEN not in out, g
 
@@ -213,3 +240,139 @@ def test_device_flow_with_mock(monkeypatch):
                 assert S.token_get() == DEV_TOKEN
                 S.token_delete()
     asyncio.run(run())
+
+
+def test_existing_project_folder_never_adopted(tmp_path):
+    m = S.SyncManager(B(), str(tmp_path), {})
+    existing = tmp_path / "board"
+    existing.mkdir()
+    readme = existing / "README.md"
+    readme.write_text("unrelated")
+    for name in ("Board", "reports", ""):
+        with pytest.raises(ValueError):
+            m.create(name)
+    assert readme.read_text() == "unrelated"
+    assert not m.projects()
+
+
+def test_excluded_files_stop_tracking_without_deleting_local_copies():
+    m, p = mgr("exclusions")
+    paths = ["s1/dps.csv", "s1/charts/dps.csv", "s1/images/one.png", "s1/events.jsonl",
+             "s1/markers.json", "reports/s1/report.md"]
+    for rel in paths:
+        add_session_file(p, rel, "original")
+    asyncio.run(m.tick(force=True))
+    assert set(paths) <= set(sh("git", "ls-files", cwd=p.folder).splitlines())
+    p.sync["include"].update(csv=False, images=False, events=False, reports=False)
+    p.write_meta_files()
+    for rel in paths:
+        add_session_file(p, rel, "changed")
+    m.on_event({"type": "note", "text": "private label"})
+    asyncio.run(m.tick(force=True))
+    assert m.status["state"] == "local", m.status
+    assert set(paths).isdisjoint(sh("git", "ls-files", cwd=p.folder).splitlines())
+    assert "private label" not in sh("git", "log", "-1", "--format=%s", cwd=p.folder)
+    assert all((Path(p.folder) / path).read_text() == "changed" for path in paths)
+
+
+def test_commit_retry_and_csv_only_updates(monkeypatch):
+    m, p = mgr("commit-retry")
+    add_session_file(p, "s/dps.csv", "first")
+    m.on_event({"type": "note", "text": "pending"})
+    real_git = S.git
+    with monkeypatch.context() as mp:
+        mp.setattr(S, "git", lambda repo, *args, **kw: (1, "cannot add") if args[0] == "add" else real_git(repo, *args, **kw))
+        asyncio.run(m.tick(commit_only=True))
+        assert m.dirty and m.pending and m.status["state"] == "error"
+    asyncio.run(m.tick(commit_only=True))
+    assert not m.dirty and not m.pending
+    assert "pending" in sh("git", "log", "-1", "--format=%s", cwd=p.folder)
+    m.bench.session = SimpleNamespace(name="session")
+    add_session_file(p, "s/dps.csv", "second")
+    m.last_commit_at = time.time() - 61
+    asyncio.run(m.tick())
+    assert sh("git", "show", "HEAD:s/dps.csv", cwd=p.folder) == "second"
+
+
+def test_askpass_only_answers_github_prompts(monkeypatch):
+    helper = S.write_askpass()
+    monkeypatch.setenv("BJ_AUTH", "token")
+    S.token_set(FAKE_TOKEN)
+    try:
+        assert sh(helper, "Username for 'https://github.com': ") == "x-access-token"
+        assert sh(helper, "Password for 'https://x-access-token@github.com': ") == FAKE_TOKEN
+        for prompt in ("", "Password for 'https://elsewhere.invalid': ", "Password for 'https://github.com.invalid': "):
+            result = subprocess.run([helper, prompt], capture_output=True)
+            assert result.returncode and result.stdout == b""
+    finally:
+        S.token_delete()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tick_finishes_before_shutdown_flush(monkeypatch):
+    import threading
+    m, p = mgr("shutdown")
+    started, release = threading.Event(), threading.Event()
+    original = m._save_batch
+
+    def slow_save(project, message):
+        started.set()
+        assert release.wait(5)
+        return original(project, message)
+
+    monkeypatch.setattr(m, "_save_batch", slow_save)
+    add_session_file(p, "s/events.jsonl", "first")
+    m.on_event({"type": "note", "text": "first"})
+    tick = asyncio.create_task(m.tick(commit_only=True))
+    assert await asyncio.to_thread(started.wait, 3)
+    tick.cancel()
+    await asyncio.sleep(0)
+    assert m.lock.locked()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    add_session_file(p, "s/events.jsonl", "second")
+    m.on_event({"type": "session_stop"})
+    await m.tick(commit_only=True)
+    assert sh("git", "show", "HEAD:s/events.jsonl", cwd=p.folder) == "second"
+    assert "session stop" in sh("git", "log", "-1", "--format=%s", cwd=p.folder)
+
+
+@pytest.mark.asyncio
+async def test_credential_removal_respects_auth_and_storage_failures(monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    import app
+    from unittest.mock import Mock
+
+    headers = {"Host": f"127.0.0.1:{app.PORT}", "X-Bench-UI": "1"}
+    async with TestClient(TestServer(app.make_app())) as client:
+        route = "/api/sync/credential"
+
+        async def post(**payload):
+            response = await client.post(route, json=payload, headers=headers)
+            return response.status, await response.json()
+
+        response = await client.post("/api/project/create", json={"name": "Credential changes"}, headers=headers)
+        assert response.status == 200
+        project = client.server.app[BENCH].sync.active()
+        store = Mock()
+        store.get_password.return_value = FAKE_TOKEN
+        monkeypatch.setattr(S, "_kr", lambda: store)
+        project.sync["auth"] = "gh"
+        assert (await post(remove=True))[0] == 200
+        assert project.sync["auth"] is None
+        store.delete_password.assert_not_called()
+        store.set_password.side_effect = RuntimeError(FAKE_TOKEN)
+        status, data = await post(auth="token", token=FAKE_TOKEN)
+        assert status == 409 and data["error"] == "keychain" and FAKE_TOKEN not in str(data)
+        assert project.sync["auth"] is None
+        project.sync["auth"] = "token"
+        assert (await post(remove="false"))[0] == 400
+        store.delete_password.assert_not_called()
+        store.delete_password.side_effect = RuntimeError(FAKE_TOKEN)
+        status, data = await post(remove=True)
+        assert status == 409 and data["error"] == "keychain" and FAKE_TOKEN not in str(data)
+        assert project.sync["auth"] == "token"
+        store.delete_password.side_effect = None
+        assert (await post(remove=True))[0] == 200
+        assert project.sync["auth"] is None

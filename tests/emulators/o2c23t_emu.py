@@ -48,6 +48,7 @@ def start(transcript, timeout=5.0):
     line = proc.stdout.readline().decode().strip() if r else ''
     if not line.startswith('/dev/ttys'):
         proc.kill()
+        proc.wait()
         raise RuntimeError(f'emulator did not print a pty path (got {line!r})')
     return proc, line
 
@@ -59,6 +60,7 @@ def stop(proc):
             proc.wait(3)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
 
 
 class Emulator:
@@ -261,14 +263,17 @@ class Emulator:
             self.send('$SCOPE,%s,%s,%s,1000,2000,%d,%d,%d,%d,%d' % (
                 TBS[s['tb']], VDIVS[s['vdiv'][0]], VDIVS[s['vdiv'][1]], 1000 if s['en'][1] else 0,
                 1000 if s['en'][1] else 0, s['run'], s['en'][0], s['en'][1]))
-            # 1 V amplitude sine on CH1, 0.5 V square on CH2, drawn at each channel's V/div
+            # The source stays at 1 kHz when time/div changes. Match the device's
+            # 12-division span, including both endpoints of its 300-sample frame.
+            tb = TBS[s['tb']]
+            dt = 12 * int(tb[:-1]) * {'N': 1e-9, 'U': 1e-6, 'M': 1e-3, 'S': 1}[tb[-1]] / 299
             for ch, amp_mv, square in ((1, 1000, False), (2, 500, True)):
                 if not s['en'][ch - 1]:
                     continue
                 per_mv = 20000 / 754 / VDIV_MV[s['vdiv'][ch - 1]]  # counts per mV
                 pts = []
                 for i in range(300):
-                    x = math.sin(2 * math.pi * i / 25 + self.phase)
+                    x = math.sin(2 * math.pi * 1000 * i * dt + self.phase)
                     if square:
                         x = 1.0 if x >= 0 else -1.0
                     pts.append(max(0, min(255, int(128 + amp_mv * x * per_mv))))

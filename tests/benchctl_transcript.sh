@@ -1,14 +1,61 @@
 #!/bin/bash
-# benchctl against the test server (:8788) whose direct drivers are on the pty emulators. Never a real port.
-HERE="$(cd "$(dirname "$0")" && pwd)"; RUN="${BJ_TEST_RUN:-$HERE/run}"; mkdir -p "$RUN"
-export BENCH_URL=http://127.0.0.1:8788 BENCH_AUTHOR=agent
-B="$(cd "$(dirname "$0")/.." && pwd)/bin/benchctl"
-S=$(curl -s $BENCH_URL/api/state | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["dps"].get("status",{}).get("port",""),d["dps"].get("status",{}).get("emulator"),d["o2"].get("status",{}).get("port",""))')
-echo "PRECHECK (ports, emulator): $S"
-case "$S" in /dev/ttys*" True /dev/ttys"*) ;; *) echo "ABORT: not on the emulators"; exit 1;; esac
+# Use testserver_up.sh's isolated server and both of this run's PTY emulators.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; RUN="${BJ_TEST_RUN:-$HERE/run}"; PORT="${BJ_TEST_PORT:-8788}"
+[[ "$PORT" =~ ^[0-9]+$ ]] || { echo "ABORT: invalid test port"; exit 1; }
+export BENCH_URL="http://127.0.0.1:$PORT" BENCH_AUTHOR=agent
+B="$HERE/../bin/benchctl"
+precheck() {
+  curl -fsS --max-time 5 "$BENCH_URL/api/state" | python3 -c '
+import json, re, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+ports = dict(line.split("=", 1) for line in (run / "emu.env").read_text().splitlines())
+state = json.load(sys.stdin)
+if state["ok"] is not True or Path(state["sessions_dir"]).resolve() != (run / "sessions").resolve():
+    sys.exit("ABORT: wrong test server")
+if ports["DPS_PTY"] == ports["O2_PTY"]:
+    sys.exit("ABORT: expected two different PTYs")
+for kind in ("dps", "o2"):
+    port = ports[kind.upper() + "_PTY"]
+    link = state["link"][kind]
+    status = state[kind].get("status") or {}
+    if not (re.fullmatch("/dev/ttys[0-9]+", port) and link.get("port") == status.get("port") == port
+            and link.get("mode") == "direct" and link.get("connected") is True
+            and link.get("emulator") is True and link["settings"].get("auto_connect") is False
+            and state[kind].get("connected") is True
+            and (status.get("emulator") if kind == "dps" else status.get("app", {}).get("simulated")) is True):
+        sys.exit(f"ABORT: {kind} does not match the expected emulator")
+' "$RUN" || exit 1
+}
+precheck
+echo "PRECHECK: both direct drivers on this run's emulators at $BENCH_URL"
+cleanup() {
+  if [ -n "${HOLD2:-}" ]; then kill "$HOLD2" 2>/dev/null || true; fi
+  if [ -n "${HOLD:-}" ]; then kill "$HOLD" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
 node "$HERE/hold_page.mjs" "$BENCH_URL/?autocam=1" 150 > "$RUN/hold.out" 2>&1 & HOLD=$!
-for _ in $(seq 1 60); do curl -s $BENCH_URL/api/state | grep -q '"camera_tabs": 1' && break; sleep 0.5; done
-run() { echo; echo "\$ benchctl $*"; "$B" "$@"; echo "[exit $?]"; }
+wait_for_camera() {
+  for _ in $(seq 1 60); do
+    if curl -fsS --max-time 5 "$BENCH_URL/api/state" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+count, frame = int(sys.argv[1]), d.get("frame") or {}
+ready = d["camera_tabs"] == count and frame.get("w") and frame.get("h")
+if count == 2:
+    ready = ready and (frame["w"], frame["h"]) == (1280, 720)
+sys.exit(0 if ready else 1)
+' "$1"; then return; fi
+    sleep 0.5
+  done
+  echo "ABORT: test camera $1 did not become ready"; exit 1
+}
+wait_for_camera 1
+run() {
+  case "$1" in dps|meter) precheck ;; esac
+  echo; echo "\$ benchctl $*"; "$B" "$@"; echo "[exit $?]"
+}
 run status
 run session start benchctl transcript
 run dps set --v 5.10 --i 0.300
@@ -78,9 +125,9 @@ run chart annotate dps --range now-30s..now-10s --label "warm-up"
 run chart export dps --window 1m
 run note "benchctl transcript: all good on the emulators"
 # calibration: a second page whose fake camera plays a synthetic frame at a known 30 px/mm (newest camera wins)
-"$HERE/../.venv/bin/python" "$HERE/make_calib_video.py" "$RUN/calib.y4m" > "$RUN/calib.json"
+"$HERE/../.venv/bin/python" "$HERE/make_calib_video.py" "$RUN/calib.y4m" > "$RUN/calib.json" || exit 1
 (cd "$RUN" && BJ_FAKE_VIDEO=calib.y4m exec node "$HERE/hold_page.mjs" "$BENCH_URL/?autocam=1" 90) > "$RUN/hold2.out" 2>&1 & HOLD2=$!   # relative path: it becomes the camera label
-for _ in $(seq 1 60); do curl -s $BENCH_URL/api/state | grep -q '"w": 1280' && break; sleep 0.5; done
+wait_for_camera 2
 run scope calibration presets
 run scope calibrate grid --pattern checker --cols 9 --rows 6 --pitch 1.0 --name "checker 1 mm"
 run scope calibrate grid --pattern checker --cols 9 --rows 6 --pitch 1.0 --plane --distortion --name "checker plane"
@@ -106,7 +153,8 @@ run scope calibration none
 run scope calibration delete "$BAR"
 run scope calibration use cal_nope
 run scope calibrate
-kill $HOLD2 2>/dev/null
+kill "$HOLD2" 2>/dev/null
+HOLD2=
 run checklist reading B1 iset --live
 run checklist reading A2 vin_gnd --value 4700
 run checklist verdict A2 pass
@@ -114,4 +162,3 @@ run session events --limit 12
 run session export
 run session stop
 BENCH_URL=http://127.0.0.1:9 run status
-kill $HOLD 2>/dev/null

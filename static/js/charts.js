@@ -79,6 +79,13 @@ class ChartBox {
     plot.addEventListener('mouseleave', () => (this.hover = false));
     el.addEventListener('mousedown', () => (BJ.activeChart = this));
     if (!opts.mirror) BJ.charts[this.id] = this; else (BJ.mirrors = BJ.mirrors || []).push(this);
+    if (this.time && !opts.mirror) BJ.on('session', ({ changed }) => {
+      if (changed) {
+        this.sessionRows = null;
+        if (this.windowKey === 'session') { this.xRange = null; this.setHold(false); }
+      }
+      if (this.windowKey === 'session') this.loadSession();
+    });
     this.renderStrips();
   }
 
@@ -134,17 +141,35 @@ class ChartBox {
 
   setWindow(k) { this.windowKey = k; localStorage.setItem(`bj.win.${this.id}`, k); this.xRange = null; this.sessionRows = null; if (k === 'session') this.loadSession(); this.render(); }
   async loadSession() {
+    const request = this.historyRequest = Symbol();
     if (!BJ.S.session || !this.o.history) { this.sessionRows = null; return; }
-    const r = await fetch(`/api/history?chart=${this.o.history}&t0=${BJ.S.session.started_ts}`).then((x) => x.json());
+    const r = await BJ.api(`/api/history?chart=${this.o.history}&t0=${BJ.S.session.started_ts}`, undefined, 'GET');
+    if (request !== this.historyRequest || this.windowKey !== 'session') return;
+    if (!r.ok) { BJ.toast(`History: ${r.message}`, true); return; }
     this.sessionRows = r.rows || []; this.render();
   }
   render() {
     if (!this.u) return;
+    const src = this.o.mirror && BJ.charts[this.markId];
+    if (src) {
+      for (const k of ['xRange', 'yManual', 'yView', 'windowKey', 'sessionRows', 'cur', 'hold', '_held', '_heldAt']) this[k] = src[k];
+      src.u.series.forEach(({ show }, i) => {
+        if (i && this.u.series[i].show !== show) this.u.setSeries(i, { show });
+      });
+    }
+    this.holdTag.textContent = this.hold ? 'HOLD' : '';
     if (this.time) {
       if (this.hold && this._held) this.u.setData(this._held, false);
       else {
         let rows = this.o.source();
-        if (this.windowKey === 'session' && this.sessionRows) rows = this.sessionRows.concat(rows.filter((r) => r[0] > (this.sessionRows.length ? this.sessionRows[this.sessionRows.length - 1][0] : 0)));
+        if (this.windowKey === 'session' && this.sessionRows) {
+          // Keep new rows when they age out of the 15-minute live ring.
+          const last = this.sessionRows.at(-1)?.[0] ?? BJ.S.session?.started_ts ?? 0;
+          if (!src) for (const row of rows) if (row[0] > last) this.sessionRows.push(row);
+          // Match the history endpoint's bounded display resolution for long sessions.
+          if (this.sessionRows.length > 8000) this.sessionRows = this.sessionRows.filter((_, i) => i % 2 === 0 || i === this.sessionRows.length - 1);
+          rows = this.sessionRows;
+        }
         const data = [rows.map((r) => r[0]), ...this.o.series.map((s, k) => rows.map((r) => r[s.col ?? k + 1]))];
         this.u.setData(data, false);
         if (this.hold) this._held = data;
@@ -155,10 +180,8 @@ class ChartBox {
       if (!d || !d[0].length) { this.u.setData([[], ...this.o.series.map(() => [])]); this.renderStrips(); return; }
       this.u.setData(d, false);
     }
-    if (this.o.mirror && BJ.charts[this.markId]) { const src = BJ.charts[this.markId]; this.xRange = src.xRange; this.yManual = src.yManual; this.yView = src.yView; this.windowKey = src.windowKey; this.sessionRows = src.sessionRows; this.cur = src.cur; }
     const [x0, x1] = this.xRange || this.defaultX() || [0, 1];
     this.u.setScale('x', { min: x0, max: x1 });
-    this.holdTag.textContent = this.hold ? 'HOLD' : '';
     this.renderDelta(); this.renderStrips();
   }
   redraw() { if (this.u) { this.u.redraw(false, false); this.renderDelta(); this.renderStrips(); } }
@@ -193,7 +216,7 @@ class ChartBox {
     const span = this.tb.querySelector('.ylim'); const btn = this.tb.querySelector('[data-c=y]');
     const show = force ?? span.hidden;
     if (show) {
-      span.innerHTML = Object.keys(this.o.scales).map((k) => { const cur = this.u.scales[k] || {}; return `${BJ.esc(this.o.scales[k].label || this.o.scales[k].unit || k)} <input data-lim="${k}:0" type="number" step="any" value="${BJ.sig(cur.min, 4)}"><input data-lim="${k}:1" type="number" step="any" value="${BJ.sig(cur.max, 4)}">`; }).join(' ') + ` <button data-c="yauto">auto</button>`;
+      span.innerHTML = Object.keys(this.o.scales).map((k) => { const cur = this.u.scales[k] || {}; return `${BJ.esc(this.o.scales[k].label || this.o.scales[k].unit || k)} <input aria-label="${k} minimum" data-lim="${k}:0" type="number" step="any" value="${BJ.sig(cur.min, 4)}"><input aria-label="${k} maximum" data-lim="${k}:1" type="number" step="any" value="${BJ.sig(cur.max, 4)}">`; }).join(' ') + ` <button data-c="yauto">auto</button>`;
       span.hidden = false; btn.classList.add('on'); btn.textContent = 'Y manual'; this.readY();
     } else { span.hidden = true; btn.classList.remove('on'); btn.textContent = 'Y auto'; this.yManual = {}; this.render(); }
   }
@@ -228,6 +251,7 @@ class ChartBox {
     this.setXRange(c - half, c + half);
   }
   setXRange(a, b) {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return;
     const full = this.fullX();
     if (full && !this.time) {
       const span = Math.min(b - a, full[1] - full[0]);
@@ -315,7 +339,7 @@ class ChartBox {
     if (v.reset) this.resetView();
     if (v.auto) this.autoY();
     if (v.y === 'auto') { this.yManual = {}; this.toggleY(false); }
-    else if (Array.isArray(v.y)) { const k = v.trace || Object.keys(this.o.scales)[0]; this.yManual[k] = v.y.map(Number); }
+    else if (Array.isArray(v.y)) { const k = this.scaleOf(v.ch || v.trace) || Object.keys(this.o.scales)[0]; this.yManual[k] = v.y.map(Number); }
     if (v.yrange) { const k = this.scaleOf(v.ch || v.trace) || Object.keys(this.o.scales)[0]; this.yManual[k] = v.yrange; }
     if (v.xrange) this.setXRange(v.xrange[0], v.xrange[1]); else this.render();
     BJ.toast(`${this.id.toUpperCase()} chart view changed`);
@@ -340,13 +364,20 @@ class ChartBox {
     if (k[0] === 'x') {
       if (this.time) {
         const m = /^(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?$/.exec(txt);
-        if (m) { const d = new Date(); d.setHours(+m[1], +m[2], 0, 0); return d.getTime() / 1000 + parseFloat(m[3] || 0); }
-        const rel = parseFloat(txt); return isFinite(rel) ? Date.now() / 1000 - Math.abs(rel) : null;
+        if (m) {
+          if (+m[1] > 23 || +m[2] > 59 || +(m[3] || 0) >= 60) return null;
+          const d = new Date((this.cur[k] ?? Date.now() / 1000) * 1000);
+          d.setHours(+m[1], +m[2], 0, 0); return d.getTime() / 1000 + Number(m[3] || 0);
+        }
+        const rel = Number(txt); return txt && Number.isFinite(rel) ? Date.now() / 1000 - Math.abs(rel) : null;
       }
       const m = /^(-?[\d.eE+-]+)\s*(s|ms|us|µs|ns)?$/.exec(txt); if (!m) return null;
-      return parseFloat(m[1]) * { s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6, ns: 1e-9 }[m[2] || 'ms'];
+      const seconds = Number(m[1]) * { s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6, ns: 1e-9 }[m[2] || 'ms'];
+      return Number.isFinite(seconds) ? seconds : null;
     }
-    const v = parseFloat(txt); return isFinite(v) ? v : null;
+    const unit = this.yUnit();
+    if (unit && txt.endsWith(unit)) txt = txt.slice(0, -unit.length).trim();
+    const v = Number(txt); return txt && Number.isFinite(v) ? v : null;
   }
   onCursorInput(inp) {
     const k = inp.dataset.ci; const v = this.parseCursor(k, inp.value);
@@ -414,7 +445,7 @@ class ChartBox {
   onHoverMove(e) { if (this._drag) return; const h = this.cur.mode !== 'off' && this.hitCursor(e.offsetX, e.offsetY); this.u.over.style.cursor = h ? (h[0] === 'x' ? 'ew-resize' : 'ns-resize') : ''; }
   onDown(e) {
     const u = this.u;
-    if (this.cur.mode !== 'off') {
+    if (this.cur.mode !== 'off' && !e.shiftKey && !e.altKey && e.button === 0) {
       const h = this.hitCursor(e.offsetX, e.offsetY);
       if (h) {
         e.preventDefault(); e.stopPropagation();
@@ -432,8 +463,7 @@ class ChartBox {
         return;
       }
     }
-    this._shift = e.shiftKey;
-    if (e.altKey || e.button === 1) {
+    if (e.shiftKey || e.altKey || e.button === 1) {
       e.preventDefault(); e.stopPropagation();
       const s = u.scales.x; const x0 = e.clientX; const r0 = [s.min, s.max];
       const pxPerVal = u.over.clientWidth / (r0[1] - r0[0]);
@@ -445,7 +475,7 @@ class ChartBox {
   onSelect(u) {
     const sel = u.select; if (sel.width < 4) return;
     const a = u.posToVal(sel.left, 'x'), b = u.posToVal(sel.left + sel.width, 'x');
-    if (!this._shift && sel.height > 10 && sel.height < u.over.clientHeight - 4) {
+    if (sel.height > 10 && sel.height < u.over.clientHeight - 4) {
       for (const k of Object.keys(this.o.scales)) {
         const top = u.posToVal(sel.top, k), bot = u.posToVal(sel.top + sel.height, k);
         if (isFinite(top) && isFinite(bot)) this.yManual[k] = [Math.min(top, bot), Math.max(top, bot)];
@@ -467,10 +497,13 @@ class ChartBox {
     } else this.zoomX(f, u.posToVal(e.offsetX, 'x'));
   }
   onClick(e) {
-    if (!this.mode) return;
+    if (!this.mode || e.shiftKey || e.altKey) return;
     const u = this.u;
     if (this.mode === 'mk') this.addMarker(u.posToVal(e.offsetX, 'x'));
-    else if (this.mode === 'lv') { const k = Object.keys(this.o.scales)[0]; BJ.api('/api/chart/level', { chart: this.id, y: u.posToVal(e.offsetY, k), scale: this.o.scales[k].unit || k }); }
+    else if (this.mode === 'lv') {
+      const choice = this.yChoice();
+      BJ.api('/api/chart/level', { chart: this.id, y: u.posToVal(e.offsetY, choice.scale), scale: choice.key });
+    }
   }
   async addMarker(t, label) { const r = await BJ.api('/api/chart/marker', { chart: this.id, t, label }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); return r; }
   markerAtCursor() { const u = this.u; const left = u.cursor.left; if (left == null || left < 0) return false; this.addMarker(u.posToVal(left, 'x')); return true; }
@@ -494,7 +527,7 @@ class ChartBox {
       if (a.label) { ctx.fillStyle = '#e3a03a'; ctx.font = `${11 * dpr}px Geist, sans-serif`; ctx.fillText(`${a.label}${a.author && a.author !== BJ.S.userName ? ' · ' + a.author : ''}`, x0 + 4 * dpr, top + 12 * dpr); }
     }
     for (const lv of this.mine('levels')) {
-      const k = Object.keys(this.o.scales)[0]; const y = u.valToPos(lv.y, k, true);
+      const k = this.scaleOf(lv.scale) || Object.keys(this.o.scales)[0]; const y = u.valToPos(lv.y, k, true);
       ctx.strokeStyle = LEVEL_COLOR; ctx.setLineDash([5, 4]); ctx.lineWidth = dpr;
       ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = LEVEL_COLOR; ctx.font = `${10.5 * dpr}px Geist Mono, monospace`; ctx.fillText(`${BJ.sig(lv.y, 4)} ${lv.scale || ''}${lv.label ? ' ' + lv.label : ''}`, left + 4, y - 4);
@@ -543,7 +576,7 @@ class ChartBox {
     const ms = this.mine('markers');
     if (ms.length < 2) { this.deltaEl.textContent = ms.length ? `${ms[0].name}: ${this.o.markerText(ms[0])}` : ''; return; }
     const [a, b] = ms.slice(-2);
-    this.deltaEl.innerHTML = `${a.name}→${b.name} ` + BJ.deltaText(a, b);
+    this.deltaEl.innerHTML = `${BJ.esc(a.name)}→${BJ.esc(b.name)} ` + BJ.deltaText(a, b);
   }
 }
 BJ.ChartBox = ChartBox;

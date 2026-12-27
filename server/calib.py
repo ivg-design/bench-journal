@@ -90,8 +90,8 @@ def _pts(pts):
         a = a.reshape(1, -1)
     if a.ndim == 3:            # OpenCV (N,1,2)
         a = a.reshape(-1, a.shape[-1])
-    if a.shape[-1] != 2:
-        raise CalibError("points must be [x, y] pairs")
+    if a.ndim != 2 or a.shape[-1] != 2 or not np.isfinite(a).all():
+        raise CalibError("points must be finite [x, y] pairs")
     return a
 
 
@@ -350,7 +350,7 @@ def _norm_rot(model):
     """Rotation of a scale model reduced to (-45, 45] (a 90-degree turn of the plane frame does not change
     distances; grid detection has no preferred corner)."""
     m = dict(model)
-    m["rotation_deg"] = float((m["rotation_deg"] + 45.0) % 90.0 - 45.0)
+    m["rotation_deg"] = float(45.0 - (45.0 - m["rotation_deg"]) % 90.0)
     return m
 
 
@@ -364,10 +364,13 @@ def fit_scale(img_pts_px, world_pts_mm, distortion=None, _fit_distortion=False, 
     world = _pts(world_pts_mm).copy()
     if len(img) != len(world) or len(img) < 3:
         raise CalibError("need >= 3 matching image/world points")
-    M0, _ = _scale_init(undistort_points(distortion, img), world)
+    ideal = undistort_points(distortion, img)
+    if any(np.linalg.matrix_rank(p - p.mean(0)) < 2 for p in (ideal, world)):
+        raise CalibError("scale fit requires non-collinear image and world points")
+    M0, _ = _scale_init(ideal, world)
     if np.linalg.det(M0) < 0:
         world[:, 1] = -world[:, 1]
-        M0, _ = _scale_init(undistort_points(distortion, img), world)
+        M0, _ = _scale_init(ideal, world)
     th0 = math.degrees(math.atan2(M0[1, 0], M0[0, 0]))
     x0 = [th0, np.hypot(*M0[:, 0]), np.hypot(*M0[:, 1])]
     dist = dict(distortion) if distortion else None
@@ -414,7 +417,7 @@ def fit_plane(img_pts_px, world_pts_mm, distortion=None, ransac=False, ransac_th
     u = undistort_points(distortion, img)
     H, _ = cv2.findHomography(u.reshape(-1, 1, 2), world.reshape(-1, 1, 2),
                               cv2.RANSAC if ransac else 0, ransac_thresh_mm)
-    if H is None:
+    if H is None or not np.isfinite(H).all() or H[2, 2] == 0 or np.linalg.matrix_rank(H) < 3:
         raise CalibError("homography fit failed (points collinear or degenerate)")
     H = H / H[2, 2]
     dist = distortion
@@ -547,8 +550,13 @@ def detect_grid(gray, pattern, cols, rows, pitch_mm, model="scale", distortion=F
     if model not in ("scale", "plane"):
         raise CalibError("model must be 'scale' or 'plane'")
     cols, rows = int(cols), int(rows)
-    if cols < 2 or rows < 2 or pitch_mm <= 0:
-        raise CalibError("need cols, rows >= 2 and pitch_mm > 0")
+    minimum = 3 if pattern == "checker" else 2
+    if cols < minimum or rows < minimum or not math.isfinite(pitch_mm) or pitch_mm <= 0:
+        raise CalibError(f"need cols, rows >= {minimum} and a finite pitch_mm > 0")
+    if max(cols, rows) > max(g.shape) or cols * rows > g.size:
+        raise CalibError("grid dimensions exceed the image")
+    if model == "plane" and distortion and cols * rows < 5:
+        raise CalibError("need at least 5 grid points to fit a plane with lens distortion")
     pts = _find_checker(g, cols, rows) if pattern == "checker" else _find_dots(g, cols, rows)
     if pts is None:
         if pattern == "checker":
@@ -663,8 +671,10 @@ def detect_ruler(gray, p1, p2, pitch_mm, band_px=12):
     L = float(np.hypot(*(p2 - p1)))
     if L < 20:
         raise CalibError("ruler line too short (draw it across at least ~5 ticks)")
-    if pitch_mm <= 0:
-        raise CalibError("pitch_mm must be > 0")
+    if not math.isfinite(pitch_mm) or pitch_mm <= 0:
+        raise CalibError("pitch_mm must be finite and > 0")
+    if not (0 < band_px <= max(g.shape)):
+        raise CalibError("band_px must be positive and fit in the image")
     u = (p2 - p1) / L
     n = np.array([-u[1], u[0]])
     ds = 0.5
@@ -696,8 +706,11 @@ def detect_ruler(gray, p1, p2, pitch_mm, band_px=12):
     # fine DFT refinement around 1/lag
     win = np.hanning(N)
     fr = np.linspace(0.85 / lag, 1.15 / lag, 1201)
-    E = np.exp(-2j * np.pi * np.outer(fr, s))
-    spec = np.abs(E @ (d * win))
+    # Avoid allocating a full 1201 x (2 * line length) complex matrix for a 4K frame.
+    spec = np.empty_like(fr)
+    for j in range(0, len(fr), 64):
+        E = np.exp(-2j * np.pi * np.outer(fr[j:j + 64], s))
+        spec[j:j + 64] = np.abs(E @ (d * win))
     j = int(np.argmax(spec))
     if 0 < j < len(fr) - 1:
         la, lb, lc = np.log(spec[j - 1:j + 2] + 1e-12)
@@ -724,6 +737,8 @@ def detect_ruler(gray, p1, p2, pitch_mm, band_px=12):
         # real ticks vs noise where the line runs past the ruler: gate on the strong ticks, not the median
         keep = amps >= 0.4 * np.percentile(amps, 90)
         for _r in range(2):
+            if keep.sum() < 3:
+                raise CalibError("fewer than 3 consistent ticks along the line")
             A = np.c_[np.ones(keep.sum()), ks[keep]]
             coef, *_ = np.linalg.lstsq(A, ts[keep], rcond=None)
             r = ts - (coef[0] + coef[1] * ks)
@@ -832,9 +847,12 @@ def two_point(p1, p2, length_mm, repeats=()):
     vals, lens = [], []
     for a, b, Lmm in picks:
         Lpx = float(np.hypot(*(np.asarray(b, float) - np.asarray(a, float))))
-        if Lpx <= 0 or Lmm <= 0:
-            raise CalibError("two-point pick has zero length")
-        vals.append(Lmm / Lpx)
+        if not (math.isfinite(Lpx) and math.isfinite(Lmm) and Lpx > 0 and Lmm > 0):
+            raise CalibError("two-point pick requires positive finite lengths")
+        scale = Lmm / Lpx
+        if not (scale > 0 and math.isfinite(scale) and math.isfinite(1 / scale)):
+            raise CalibError("two-point scale is out of range")
+        vals.append(scale)
         lens.append(Lpx)
     v = np.array(vals)
     mean = float(v.mean())
@@ -887,12 +905,14 @@ def edge_snap(gray, p, direction, search_px=8.0, min_contrast=8.0):
 # ------------------------------------------------------------------------------------------ checks / records
 def check(cal, measured_mm, true_mm, tol_pct=1.0):
     """Verify against a known reference.  error_pct = (measured - true) / true * 100."""
-    if not true_mm:
-        raise CalibError("true_mm must be non-zero")
+    if not (math.isfinite(true_mm) and true_mm > 0 and math.isfinite(measured_mm) and measured_mm > 0):
+        raise CalibError("true and measured lengths must be positive and finite")
+    if not math.isfinite(tol_pct) or tol_pct < 0:
+        raise CalibError("tolerance must be non-negative and finite")
     err = (float(measured_mm) - float(true_mm)) / float(true_mm) * 100.0
     return {"pass": bool(abs(err) <= tol_pct), "error_pct": float(err), "measured_mm": float(measured_mm),
             "true_mm": float(true_mm), "tol_pct": float(tol_pct),
-            "correction_factor": float(true_mm) / float(measured_mm) if measured_mm else None,
+            "correction_factor": float(true_mm) / float(measured_mm),
             "calibration_id": cal.get("id") if isinstance(cal, dict) else None}
 
 
@@ -944,7 +964,8 @@ def recompute(measurements, cal):
                 r["error"] = why
                 out.append(r)
                 continue
-        r["previous_values"] = m.get("values")
+        r.pop("error", None)
+        r["previous_values"] = r.get("values")
         r["previous_calibration_id"] = m.get("calibration_id")
         r["values"] = measure(cal, m["kind"], pts)
         r["calibration_id"] = cal.get("id")

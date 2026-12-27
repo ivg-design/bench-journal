@@ -1,7 +1,7 @@
 """Round-2 features: instrument backends (direct driver or app bridge), settings, chart markers and
 annotations, chart view/export, microscope overlays + calibrations, frame grabs, agent pointing.
 
-Handlers reach the live Bench object through request.app["bench"].
+Handlers reach the live Bench object through request.app[BENCH].
 """
 import asyncio
 import base64
@@ -10,16 +10,21 @@ import urllib.request
 import csv
 import io
 import json
+import math
 import os
 import secrets
 import time
 from datetime import datetime
+from types import SimpleNamespace
 
 from aiohttp import web
+
+from api_body import BENCH, body, json_object
 
 import overlays as ovl
 from instruments import DPS, O2C23T
 from session import iso
+from report import plot_style
 
 STATE_DIR = ovl.STORE_DIR
 SETTINGS_PATH = os.path.join(STATE_DIR, "settings.json")
@@ -44,16 +49,6 @@ def jerr(status, error, message, **extra):
     return web.json_response({"ok": False, "error": error, "message": message, **extra}, status=status)
 
 
-async def body(request):
-    if request.content_length:
-        try:
-            return await request.json()
-        except Exception:  # noqa: BLE001
-            raise web.HTTPBadRequest(text=json.dumps({"ok": False, "error": "bad_json", "message": "body is not JSON"}),
-                                     content_type="application/json")
-    return {}
-
-
 def author_of(request, b):
     if request.headers.get("X-Bench-UI") == "1":
         import config
@@ -74,8 +69,15 @@ def load_settings():
             with open(SETTINGS_PATH, encoding="utf-8") as f:
                 d = json.load(f)
             for k in ("dps", "o2"):
-                s[k].update(d.get(k) or {})
-            s["follow_agent"] = bool(d.get("follow_agent", False))
+                saved = d.get(k)
+                if not isinstance(saved, dict):
+                    continue
+                if saved.get("backend") in ("direct", "bridge"):
+                    s[k]["backend"] = saved["backend"]
+                for key in ("auto_connect", "panel_free"):
+                    if key in s[k] and isinstance(saved.get(key), bool):
+                        s[k][key] = saved[key]
+            s["follow_agent"] = d.get("follow_agent") is True
             if isinstance(d.get("projects"), dict):
                 s["projects"] = d["projects"]
             if d.get("oauth_client_id"):
@@ -192,6 +194,8 @@ def link_info(bench, kind):
 async def apply_backend(bench, kind):
     old = (bench.dps if kind == "dps" else bench.o2).backend
     if old is not None:
+        bench.invalidate_control(kind)
+        bench.state[kind] = {"connected": False, "error": "backend_changed"}
         try:
             await old.release()
         except Exception:  # noqa: BLE001
@@ -203,6 +207,10 @@ async def apply_backend(bench, kind):
 
 async def connect_backend(bench, kind, port=None, source="ui"):
     f = bench.dps if kind == "dps" else bench.o2
+    if bench.link[kind].get("connecting"):
+        return {"ok": False, "error": "connecting", "message": "a connection is already in progress"}
+    bench.invalidate_control(kind)
+    bench.state[kind] = {"connected": False, "error": "connecting"}
     bench.link[kind]["connecting"] = True
     try:
         r = await asyncio.wait_for(f.backend.connect(port), 15)
@@ -236,7 +244,7 @@ async def auto_connect_loop(bench):
 
 
 async def api_link(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     kind = request.match_info["kind"]
     action = request.match_info["action"]
     if kind not in ("dps", "o2"):
@@ -247,8 +255,8 @@ async def api_link(request):
     if action == "connect":
         return web.json_response(await connect_backend(bench, kind, b.get("port"), src))
     if action == "release":
-        if kind == "o2":
-            bench.o2_control = False
+        bench.invalidate_control(kind)
+        bench.state[kind] = {"connected": False, "error": "released"}
         r = await f.backend.release()
         bench.link[kind].update(released=True, held_by=None)
         bench.event(f"{kind}_link", src, text=f"{'DPS-150' if kind == 'dps' else '2C23T'} port released"
@@ -257,6 +265,8 @@ async def api_link(request):
         return web.json_response(r)
     if action == "settings":
         st = bench.settings[kind]
+        if any(k in b and not isinstance(b[k], bool) for k in ("auto_connect", "panel_free")):
+            return jerr(400, "bad_settings", "auto_connect and panel_free must be booleans")
         changed = []
         if "backend" in b:
             if b["backend"] not in ("direct", "bridge"):
@@ -297,12 +307,11 @@ def marker_values(bench, chart, t):
     if chart == "dmm":
         row = _nearest(bench.hist_dmm, t)
         return ({"t": row[0], "value": row[1], "unit": row[2], "function": row[3]} if row else {})
-    sc = bench.state.get("scope") or {}
     out = {"t": t}
-    for ch, c in (sc.get("channels") or {}).items():
-        if c and c.get("t"):
-            k = min(range(len(c["t"])), key=lambda j: abs(c["t"][j] - t))
-            out[f"{ch}_v"] = c["v"][k]
+    for ch in ("ch1", "ch2"):
+        value = _value_at(bench, "scope", t, ch)
+        if value is not None:
+            out[f"{ch}_v"] = value
     return out
 
 
@@ -324,6 +333,8 @@ def delta(a, b):
     dt = b["t"] - a["t"]
     out = {"dt_s": dt}
     va, vb = a["values"], b["values"]
+    if a["chart"] == "dmm" and va and vb and (va.get("unit"), va.get("function")) != (vb.get("unit"), vb.get("function")):
+        raise ValueError("DMM markers must use the same function and unit")
     for k in ("vout", "iout", "pout", "value", "ch1_v", "ch2_v"):
         if isinstance(va.get(k), (int, float)) and isinstance(vb.get(k), (int, float)):
             out[f"d_{k}"] = vb[k] - va[k]
@@ -334,23 +345,42 @@ def delta(a, b):
 
 def persist_markers(bench):
     if bench.session:
-        with open(bench.session.path("markers.json"), "w", encoding="utf-8") as f:
+        path = bench.session.path("markers.json")
+        tmp = bench.session.path("markers.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"markers": bench.markers, "annotations": bench.annotations, "levels": bench.levels}, f, indent=1)
+        os.replace(tmp, path)
+
+
+def _chart_time(chart, raw):
+    value = _f(raw)
+    if value is None:
+        raise ValueError("time must be finite")
+    if chart != "scope":
+        try:
+            datetime.fromtimestamp(value)
+        except (OSError, OverflowError, ValueError):
+            raise ValueError("time must be epoch seconds") from None
+    return value
 
 
 async def api_chart_marker(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     chart = b.get("chart")
     if chart not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
     if chart == "scope" and b.get("t") is None:
         return jerr(400, "need_t", "scope markers need t (seconds within the frame)")
-    t = float(b["t"]) if b.get("t") is not None else time.time()
+    try:
+        t = _chart_time(chart, b["t"]) if b.get("t") is not None else time.time()
+    except ValueError as e:
+        return jerr(400, "bad_time", str(e))
     src = src_of(request, b)
     bench.ensure_session(src, "chart marker")
-    n = sum(1 for m in bench.markers if m["chart"] == chart) + 1
-    m = {"id": "mk_" + secrets.token_hex(3), "name": f"{chart[0].upper()}{n}", "chart": chart, "t": t,
+    prefix = {"dps": "D", "dmm": "M", "scope": "S"}[chart]
+    n = max((int(m["name"][1:]) for m in bench.markers if m["name"].startswith(prefix)), default=0) + 1
+    m = {"id": "mk_" + secrets.token_hex(3), "name": f"{prefix}{n}", "chart": chart, "t": t,
          "values": marker_values(bench, chart, t), "label": (b.get("label") or "")[:120] or None,
          "author": author_of(request, b), "created": time.time()}
     meas = None
@@ -373,11 +403,11 @@ def chart_marks(bench):
 
 
 async def api_chart_marks(request):
-    return web.json_response({"ok": True, **chart_marks(request.app["bench"])})
+    return web.json_response({"ok": True, **chart_marks(request.app[BENCH])})
 
 
 async def api_chart_marker_delete(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     mid = request.match_info["id"]
     for coll in (bench.markers, bench.annotations, bench.levels):
         for x in list(coll):
@@ -391,7 +421,7 @@ async def api_chart_marker_delete(request):
 
 
 async def api_chart_delta(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     ids = [request.query.get("a"), request.query.get("b")]
     ms = [next((m for m in bench.markers if m["id"] == i or m["name"] == i), None) for i in ids]
     if not all(ms):
@@ -403,13 +433,13 @@ async def api_chart_delta(request):
 
 
 async def api_chart_annotate(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     chart = b.get("chart")
     if chart not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
     try:
-        t0, t1 = float(b["t0"]), float(b["t1"])
+        t0, t1 = _chart_time(chart, b["t0"]), _chart_time(chart, b["t1"])
     except (KeyError, TypeError, ValueError):
         return jerr(400, "bad_range", "t0 and t1 are required numbers (epoch s; scope: s within the frame)")
     if t1 < t0:
@@ -427,15 +457,15 @@ async def api_chart_annotate(request):
 
 async def api_chart_level(request):
     """Horizontal cursor line at a level (a value on one trace)."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     chart = b.get("chart")
     if chart not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
-    try:
-        y = float(b["y"])
-    except (KeyError, TypeError, ValueError):
-        return jerr(400, "bad_level", "y is required")
+    y = _f(b.get("y"))
+    if y is None:
+        return jerr(400, "bad_level", "y must be a finite number")
+    bench.ensure_session(src_of(request, b), "chart level")
     lv = {"id": "lv_" + secrets.token_hex(3), "chart": chart, "y": y, "scale": b.get("scale") or "y",
           "label": (b.get("label") or "")[:80] or None, "author": author_of(request, b)}
     bench.levels.append(lv)
@@ -447,7 +477,7 @@ async def api_chart_level(request):
 
 async def api_chart_view(request):
     """Change a chart's view in the open windows (window, Y range, hold). Applied by the UI."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     if b.get("chart") not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
@@ -455,8 +485,11 @@ async def api_chart_view(request):
     for k in ("xrange", "yrange"):
         if k in view:
             try:
-                a, z = (float(x) for x in view[k])
-                assert z > a
+                if not isinstance(view[k], list):
+                    raise ValueError()
+                a, z = (_f(x) for x in view[k])
+                if a is None or z is None or z <= a:
+                    raise ValueError()
                 view[k] = [a, z]
             except Exception:  # noqa: BLE001
                 return jerr(400, "bad_range", f"{k} must be [low, high] with high > low")
@@ -489,14 +522,16 @@ def _history_rows(bench, chart, t0, t1):
 
 
 async def api_history(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     chart = request.query.get("chart")
     if chart not in ("dps", "dmm"):
         return jerr(400, "bad_chart", "chart must be dps or dmm")
-    t0 = float(request.query.get("t0") or 0)
-    t1 = float(request.query.get("t1") or time.time() + 1)
+    t0 = _f(request.query.get("t0", 0))
+    t1 = _f(request.query.get("t1", time.time() + 1))
+    if t0 is None or t1 is None or t1 < t0:
+        return jerr(400, "bad_range", "expected finite t0 and t1 with t1 >= t0")
     rows = _history_rows(bench, chart, t0, t1)
-    step = max(1, len(rows) // 4000)
+    step = max(1, math.ceil(len(rows) / 4000))
     if chart == "dps":
         out = [[ts, _f(r.get("vout")), _f(r.get("iout")), _f(r.get("pout"))] for ts, r in rows[::step]]
     else:
@@ -506,42 +541,52 @@ async def api_history(request):
 
 def _f(x):
     try:
-        return float(x)
-    except (TypeError, ValueError):
+        value = float(x)
+        return value if math.isfinite(value) and not isinstance(x, bool) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
+def _chart_snapshot(bench):
+    """Bind worker output and data to the session that initiated the export."""
+    return SimpleNamespace(session=bench.session, scope_full=bench.scope_full, state=dict(bench.state),
+                           hist_dps=list(bench.hist_dps), hist_dmm=list(bench.hist_dmm),
+                           markers=list(bench.markers), annotations=list(bench.annotations), levels=list(bench.levels))
+
+
+@plot_style()
 def export_chart(bench, chart, t0, t1, label=None):
-    import matplotlib
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     s = bench.session
     os.makedirs(s.path("charts"), exist_ok=True)
-    stem = datetime.now().strftime(f"{chart}_%H%M%S")
+    stem = datetime.now().strftime(f"{chart}_%H%M%S_%f")
     csv_p, png_p = s.path("charts", stem + ".csv"), s.path("charts", stem + ".png")
     fig, ax = plt.subplots(figsize=(10, 3.6), dpi=130)
     if chart == "scope":
         sc = bench.state.get("scope") or {}
-        chans = sc.get("channels") or {}
+        chans = bench.scope_full or sc.get("channels") or {}
         with open(csv_p, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["t_s", "ch1_v", "ch2_v"])
-            c1, c2 = chans.get("ch1") or {}, chans.get("ch2") or {}
-            n = max(len(c1.get("t") or []), len(c2.get("t") or []))
-            for k in range(n):
-                t = (c1.get("t") or c2.get("t"))[k]
-                if t0 <= t <= t1:
-                    w.writerow([t, (c1.get("v") or [None] * n)[k] if k < len(c1.get("v") or []) else None,
-                                (c2.get("v") or [None] * n)[k] if k < len(c2.get("v") or []) else None])
-        for name, c, col in (("CH1", chans.get("ch1"), "#c9a400"), ("CH2", chans.get("ch2"), "#1f8fa6")):
+            # Channels can have different sample rates and lengths. Align by timestamp.
+            series = []
+            for ch in ("ch1", "ch2"):
+                c = chans.get(ch) or {}
+                series.append({t: v for t, v in zip(c.get("t", []), c.get("v", [])) if t0 <= t <= t1})
+            for t in sorted(series[0].keys() | series[1].keys()):
+                w.writerow([t, series[0].get(t), series[1].get(t)])
+        for name, c, col in (("CH1", chans.get("ch1"), "#efb04f"), ("CH2", chans.get("ch2"), "#63d1e4")):
             if c and c.get("t"):
                 pts = [(t, v) for t, v in zip(c["t"], c["v"]) if t0 <= t <= t1]
                 ax.plot([p[0] * 1e3 for p in pts], [p[1] for p in pts], color=col, lw=1.2, label=name)
         ax.set_xlabel("ms")
+        for a in bench.annotations:
+            if a["chart"] == chart and a["t1"] >= t0 and a["t0"] <= t1:
+                ax.axvspan(max(a["t0"], t0) * 1e3, min(a["t1"], t1) * 1e3, color="#f2b84b", alpha=0.18)
         marks = [m for m in bench.markers if m["chart"] == "scope" and t0 <= m["t"] <= t1]
         for m in marks:
-            ax.axvline(m["t"] * 1e3, color="#d04060", lw=1, ls="--")
-            ax.text(m["t"] * 1e3, ax.get_ylim()[1], m["name"], color="#d04060", fontsize=8, va="bottom")
+            ax.axvline(m["t"] * 1e3, color="#ff799e", lw=1, ls="--")
+            ax.text(m["t"] * 1e3, ax.get_ylim()[1], m["name"], color="#ff799e", fontsize=8, va="bottom")
     else:
         rows = _history_rows(bench, chart, t0, t1)
         with open(csv_p, "w", newline="") as f:
@@ -556,24 +601,31 @@ def export_chart(bench, chart, t0, t1, label=None):
                     w.writerow([iso(ts), r.get("value"), r.get("unit"), r.get("function")])
         xs = [datetime.fromtimestamp(ts) for ts, _ in rows]
         if chart == "dps":
-            ax.plot(xs, [_f(r.get("vout")) for _, r in rows], color="#c7831a", lw=1.3, label="Vout V")
+            ax.plot(xs, [_f(r.get("vout")) for _, r in rows], color="#efb04f", lw=1.3, label="Vout V")
             ax2 = ax.twinx()
-            ax2.plot(xs, [_f(r.get("iout")) for _, r in rows], color="#1f8fa6", lw=1.3, label="Iout A")
+            ax2.plot(xs, [_f(r.get("iout")) for _, r in rows], color="#63d1e4", lw=1.3, label="Iout A")
             ax2.set_ylabel("A")
         else:
-            ax.plot(xs, [_f(r.get("value")) for _, r in rows], color="#2f9e55", lw=1.3, label="DMM")
+            groups = {}
+            for x, (_, r) in zip(xs, rows):
+                groups.setdefault((r.get("function"), r.get("unit")), []).append((x, _f(r.get("value"))))
+            for (fn, unit), pts in groups.items():
+                ax.plot(*zip(*pts), ".", ms=3, label=f"{fn} ({unit})")
         for m in bench.markers:
             if m["chart"] == chart and t0 <= m["t"] <= t1:
-                ax.axvline(datetime.fromtimestamp(m["t"]), color="#d04060", lw=1, ls="--")
-                ax.text(datetime.fromtimestamp(m["t"]), ax.get_ylim()[1], m["name"], color="#d04060", fontsize=8, va="bottom")
+                ax.axvline(datetime.fromtimestamp(m["t"]), color="#ff799e", lw=1, ls="--")
+                ax.text(datetime.fromtimestamp(m["t"]), ax.get_ylim()[1], m["name"], color="#ff799e", fontsize=8, va="bottom")
         for a in bench.annotations:
             if a["chart"] == chart and a["t1"] >= t0 and a["t0"] <= t1:
                 ax.axvspan(datetime.fromtimestamp(max(a["t0"], t0)), datetime.fromtimestamp(min(a["t1"], t1)), color="#f2b84b", alpha=0.18)
     for lv in bench.levels:
         if lv["chart"] == chart:
-            ax.axhline(lv["y"], color="#7a5cc7", lw=0.9, ls=":")
-    ax.grid(True, color="#e1e4e8", lw=0.6)
-    ax.legend(loc="upper left", fontsize=8, frameon=False)
+            axis = ax2 if chart == "dps" and lv.get("scale") == "A" else ax
+            axis.axhline(lv["y"], color="#baa4f2", lw=0.9, ls=":")
+    ax.grid(True, lw=0.6)
+    lines = [line for axis in fig.axes for line in axis.get_lines() if not line.get_label().startswith("_")]
+    if lines:
+        ax.legend(handles=lines, loc="upper left", fontsize=8, frameon=False)
     ax.set_title(f"{chart.upper()} {label or ''}".strip(), loc="left", fontsize=10)
     fig.tight_layout()
     fig.savefig(png_p)
@@ -582,23 +634,31 @@ def export_chart(bench, chart, t0, t1, label=None):
 
 
 async def api_chart_export(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     chart = b.get("chart")
     if chart not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
     src = src_of(request, b)
-    bench.ensure_session(src, "chart export")
     now = time.time()
-    win = {"10s": 10, "1m": 60, "5m": 300, "15m": 900}.get(b.get("window"))
-    if chart == "scope":
-        t0, t1 = float(b.get("t0", -1e9)), float(b.get("t1", 1e9))
-    elif b.get("window") == "session":
-        t0, t1 = bench.session.started, now
-    else:
-        t0 = float(b["t0"]) if b.get("t0") is not None else now - (win or 120)
-        t1 = float(b["t1"]) if b.get("t1") is not None else now
-    csv_p, png_p = await asyncio.get_running_loop().run_in_executor(None, export_chart, bench, chart, t0, t1, b.get("label"))
+    wins = {"10s": 10, "1m": 60, "5m": 300, "15m": 900}
+    window = b.get("window")
+    if window not in (None, "session", *wins):
+        return jerr(400, "bad_window", "window must be 10s, 1m, 5m, 15m or session")
+    try:
+        if chart != "scope" and window == "session":
+            t0, t1 = bench.session.started if bench.session else now, now
+        else:
+            defaults = (-1e9, 1e9) if chart == "scope" else (now - wins.get(window, 120), now)
+            t0, t1 = (_chart_time(chart, b.get(k, default)) for k, default in zip(("t0", "t1"), defaults))
+        if t1 < t0:
+            raise ValueError("t1 must be at or after t0")
+    except ValueError as e:
+        return jerr(400, "bad_range", str(e))
+    session = bench.ensure_session(src, "chart export")
+    csv_p, png_p = await asyncio.to_thread(export_chart, _chart_snapshot(bench), chart, t0, t1, b.get("label"))
+    if bench.session is not session:
+        return jerr(409, "session_changed", "the session ended during chart export", png=png_p, csv=csv_p)
     ev = bench.event("chart_export", src, text=f"{chart.upper()} chart → {os.path.basename(png_p)} + .csv",
                      data={"chart": chart, "png": png_p, "csv": csv_p, "t0": t0, "t1": t1})
     return web.json_response({"ok": True, "png": png_p, "csv": csv_p, "event": ev})
@@ -644,7 +704,7 @@ def overlay_summary(o, payload_item=None):
 
 
 async def api_overlays_get(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     p = overlay_payload(bench)
     a = request.query.get("author")
     if a:
@@ -653,19 +713,29 @@ async def api_overlays_get(request):
 
 
 async def api_overlays_add(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     author = author_of(request, b)
     if b.get("restore_author") and request.headers.get("X-Bench-UI") == "1":
         author = str(b["restore_author"])[:24]          # undo of a delete brings the overlay back under its original author
     cal, _ = bench.cals.resolve(bench.frame)
     try:
+        frame = dict(bench.frame) if bench.frame else None
+        if b.get("restore_frame") is not None and request.headers.get("X-Bench-UI") == "1":
+            # Undo should retain the drawing's camera even if the user is now viewing another camera.
+            src = b["restore_frame"]
+            if not (isinstance(src, dict) and all(isinstance(src.get(k), int) and src[k] > 0 for k in ("w", "h"))
+                    and (src.get("camera") is None or isinstance(src["camera"], str))):
+                raise ovl.InputError("invalid original overlay frame")
+            frame = {k: src.get(k) for k in ("camera", "w", "h")}
+            if ovl.foreign_frame(frame, bench.frame):
+                cal = None
         pts = ovl.normalize_points(b.get("points"), b.get("units", "norm"), bench.frame, cal)
         o = bench.overlays.add(b.get("kind"), pts, author, color=b.get("color") or ("amber" if request.headers.get("X-Bench-UI") == "1" else "attention"),
                                stroke=b.get("stroke", 2), label=b.get("label"), blink=b.get("blink", False),
                                ttl=b.get("ttl"), text=b.get("text"), number=b.get("number"),
                                source=src_of(request, b), closed=b.get("closed", False), oid=b.get("id"),
-                               locked=b.get("locked", False), visible=b.get("visible", True), frame=dict(bench.frame) if bench.frame else None)
+                               locked=b.get("locked", False), visible=b.get("visible", True), frame=frame)
     except ovl.InputError as e:
         return jerr(400, "bad_overlay", str(e))
     if cal and o["kind"] in ovl.MEASURING:   # the values as recorded now (kept by recompute as previous_values)
@@ -683,22 +753,28 @@ async def api_overlays_add(request):
 
 
 async def api_overlay_patch(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     oid = request.match_info["id"]
     cal, _ = bench.cals.resolve(bench.frame)
     try:
-        if "dx" in b or "dy" in b:
-            units = b.get("units", "norm")
-            d = ovl.normalize_points([[b.get("dx", 0), b.get("dy", 0)]], units, bench.frame, cal)[0] if units != "norm" else [float(b.get("dx", 0)), float(b.get("dy", 0))]
-            bench.overlays.move(oid, d[0], d[1])
-        kw = {k: b.get(k) for k in ("color", "stroke", "label", "text", "blink", "visible", "number", "ttl", "locked")}
+        current = bench.overlays.items[oid]
+        if ovl.foreign_frame(current.get("frame"), bench.frame):
+            cal = None
+        kw = {k: b[k] for k in ("kind", "color", "stroke", "label", "text", "blink", "visible", "number", "ttl", "locked") if k in b}
         if b.get("points") is not None:
             kw["points"] = ovl.normalize_points(b["points"], b.get("units", "norm"), bench.frame, cal)
+        elif "dx" in b or "dy" in b:
+            kw["points"] = ovl.translate_points(current["points"], b.get("dx", 0), b.get("dy", 0),
+                                                b.get("units", "norm"), bench.frame, cal)
         o = bench.overlays.update(oid, **kw)
-        if cal and o["kind"] in ovl.MEASURING and ("dx" in b or "dy" in b or b.get("points") is not None):
-            o["values"] = ovl.measure(o["kind"], o["points"], bench.frame.get("w"), bench.frame.get("h"), cal)
-            o["calibration_id"] = cal["id"]
+        if "points" in kw or "kind" in kw:
+            if cal and o["kind"] in ovl.MEASURING:
+                o["values"] = ovl.measure(o["kind"], o["points"], bench.frame.get("w"), bench.frame.get("h"), cal)
+                o["calibration_id"] = cal["id"]
+            else:
+                o.pop("values", None)
+                o.pop("calibration_id", None)
     except KeyError:
         return jerr(404, "not_found", f"no overlay {oid}")
     except ovl.InputError as e:
@@ -712,7 +788,7 @@ async def api_overlay_patch(request):
 
 
 async def api_overlay_delete(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     cur = bench.overlays.items.get(request.match_info["id"])
     if cur and cur.get("locked") and request.query.get("force") != "1":
         return jerr(409, "locked", "this overlay is locked: unlock it first")
@@ -728,8 +804,14 @@ async def api_overlay_delete(request):
 
 
 async def api_overlays_clear(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
+    for key in ("agents_only", "include_locked"):
+        if key in b and not isinstance(b[key], bool):
+            return jerr(400, "bad_request", f"{key} must be true or false")
+    for key in ("author_filter", "only"):
+        if key in b and (not isinstance(b[key], str) or not b[key].strip()):
+            return jerr(400, "bad_request", f"{key} must be a non-empty author")
     gone = bench.overlays.clear(author=b.get("author_filter") or b.get("only"), agents_only=bool(b.get("agents_only")),
                                 user=__import__("config").USER_NAME, include_locked=bool(b.get("include_locked")))
     if bench.session and gone:
@@ -741,7 +823,7 @@ async def api_overlays_clear(request):
 
 async def api_scope_point(request):
     """Agent: quick pulsing numbered pin (default TTL 12 s); brings the microscope to Focus if follow_agent is on."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     n = 1 + sum(1 for o in bench.overlays.list() if o["kind"] == "pin")
     b2 = {"kind": "pin", "points": [[b.get("x"), b.get("y")]], "units": b.get("units", "norm"),
@@ -766,27 +848,29 @@ async def api_scope_point(request):
 
 
 async def api_calibrations(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     cal, reason = bench.cals.resolve(bench.frame)
     return web.json_response({"ok": True, "items": [ovl.public(c, bench.frame) for c in bench.cals.items], "active": bench.cals.active,
                               "resolved": ovl.public(cal, bench.frame), "warning": reason, "frame": bench.frame})
 
 
 async def api_calibration_add(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     fr = bench.frame
     if not fr.get("w"):
         return jerr(409, "no_frame", "no live camera: calibrate with the microscope view open")
     try:
-        if b.get("points"):
+        if b.get("points") is not None:
             pts = ovl.normalize_points(b["points"], b.get("units", "norm"), fr, None)
+            if len(pts) != 2:
+                raise ovl.InputError("calibration requires exactly two points")
             px = ovl.dist_px(pts[0], pts[1], fr["w"], fr["h"])
         else:
             px = float(b["px_length"])
         c = bench.cals.add(fr.get("camera"), fr["w"], fr["h"], b.get("optics"), px, float(b["length"]),
                            b.get("unit", "mm"), author_of(request, b))
-    except (KeyError, TypeError, ValueError, ovl.InputError) as e:
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         return jerr(400, "bad_calibration", str(e))
     bench.ensure_session(src_of(request, b), "calibration")
     bench.event("calibration", src_of(request, b), text=f"calibrated {c['optics']} @ {c['w']}×{c['h']}: {c['px_per_mm']:.2f} px/mm "
@@ -796,7 +880,7 @@ async def api_calibration_add(request):
 
 
 async def api_calibration_use(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     try:
         bench.cals.use(b.get("id"))
@@ -815,7 +899,7 @@ async def api_calibration_use(request):
 
 
 async def api_calibration_delete(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     c = bench.cals.get(request.match_info["id"])
     if not c:
         return jerr(404, "not_found", f"no calibration {request.match_info['id']}")
@@ -851,8 +935,10 @@ async def grab_frame(bench, with_overlays=False, timeout=12):
 
 async def api_scope_frame(request):
     """Current camera frame as PNG (clean, or with overlays burned in); headers carry size and calibration."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
+    if not isinstance(b.get("with_overlays", False), bool):
+        return jerr(400, "bad_value", "with_overlays must be true or false")
     try:
         data = await grab_frame(bench, bool(b.get("with_overlays")))
     except FrameError as e:
@@ -867,38 +953,61 @@ async def api_scope_frame(request):
 
 
 async def api_upload_frame(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     fut = bench.pending_frames.get(request.query.get("req"))
     data = await request.read()
-    if not data.startswith(b"\x89PNG"):
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         return jerr(400, "not_png", "body must be a PNG")
     if fut and not fut.done():
         fut.set_result(data)
     return web.json_response({"ok": True})
 
 
+async def _image_parts(request):
+    try:
+        reader = await request.multipart()
+        parts = {}
+        total = 0
+        async for part in reader:
+            if not part.name or part.name in parts:
+                raise ValueError("every part must have a unique name")
+            data = bytearray()
+            while chunk := await part.read_chunk():
+                total += len(chunk)
+                if total > request.client_max_size:
+                    raise web.HTTPRequestEntityTooLarge(max_size=request.client_max_size, actual_size=total)
+                data.extend(chunk)
+            if part.name != "meta" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("expected PNG image data")
+            parts[part.name] = data
+        meta = json_object(parts.get("meta") or b"{}")
+        for key in ("req", "label"):
+            if meta.get(key) is not None and not isinstance(meta[key], str):
+                raise ValueError(f"{key} must be a string")
+        return parts, meta
+    except (AttributeError, TypeError, ValueError, RecursionError) as exc:
+        raise web.HTTPBadRequest(text=json.dumps({"ok": False, "error": "bad_upload", "message": str(exc)}),
+                                 content_type="application/json") from exc
+
+
 async def api_upload_snapshot(request):
     """Microscope snapshot: two PNGs (clean + overlays burned in) and the measurements, in one multipart post."""
-    bench = request.app["bench"]
-    reader = await request.multipart()
-    parts = {}
-    async for part in reader:
-        parts[part.name] = await part.read(decode=False)
+    bench = request.app[BENCH]
+    parts, meta = await _image_parts(request)
     clean, annotated = parts.get("clean"), parts.get("annotated")
-    meta = json.loads((parts.get("meta") or b"{}").decode() or "{}")
-    if not clean or not clean.startswith(b"\x89PNG"):
+    if not clean:
         return jerr(400, "not_png", "clean PNG missing")
     rid = meta.get("req")
     pending = bench.pending_snaps.get(rid) if rid else None
     src = pending[1] if pending else ("ui" if request.headers.get("X-Bench-UI") == "1" else "api")
     label = pending[2] if pending else (meta.get("label") or "")[:200]
     s = bench.ensure_session(src, "microscope snapshot")
-    stem = datetime.now().strftime("snap_%H%M%S_%f")[:-3]
+    stem = datetime.now().strftime("snap_%H%M%S_%f")
     p_clean = s.path("images", stem + "_clean.png")
     with open(p_clean, "wb") as f:
         f.write(clean)
     p_ann = None
-    if annotated and annotated.startswith(b"\x89PNG"):
+    if annotated:
         p_ann = s.path("images", stem + "_overlay.png")
         with open(p_ann, "wb") as f:
             f.write(annotated)
@@ -916,8 +1025,15 @@ async def api_upload_snapshot(request):
 
 
 async def api_ui(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
+    for key in ("follow_agent", "close"):
+        if key in b and not isinstance(b[key], bool):
+            return jerr(400, "bad_value", f"{key} must be true or false")
+    if "popout" in b and b["popout"] not in ("dps", "o2", "cam"):
+        return jerr(400, "bad_value", "unknown pop-out panel")
+    if "focus" in b and b["focus"] not in ("dps", "o2", "cam", "all", "comp"):
+        return jerr(400, "bad_value", "unknown focus panel")
     if "follow_agent" in b:
         bench.settings["follow_agent"] = bool(b["follow_agent"])
         save_settings(bench.settings)
@@ -938,10 +1054,12 @@ async def overlay_expiry_loop(bench):
 
 async def api_shell_screenshot(request):
     """Ask a Bench Journal desktop (Tauri) window to snapshot its own web view to a PNG (for docs/tests)."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
-    path = os.path.abspath(os.path.expanduser(b.get("path") or ""))
-    if not path.endswith(".png") or not path.startswith(os.path.expanduser("~") + os.sep):
+    if not isinstance(b.get("path"), str) or not isinstance(b.get("window", "main"), str):
+        return jerr(400, "bad_path", "path and window must be strings")
+    path = os.path.realpath(os.path.expanduser(b["path"]))
+    if not path.endswith(".png") or not path.startswith(os.path.realpath(os.path.expanduser("~")) + os.sep):
         return jerr(400, "bad_path", "path must be a .png under the home folder")
     want = b.get("window") or "main"
     solo = None if want == "main" else want.replace("solo-", "")
@@ -975,13 +1093,19 @@ def _value_at(bench, chart, x, ych):
         if not c or not c.get("t"):
             return None
         t, v = c["t"], c["v"]
-        if x <= t[0] or x >= t[-1]:
+        if x < t[0] or x > t[-1]:
             return None
+        if x == t[0]:
+            return v[0]
+        if x == t[-1]:
+            return v[-1]
         lo, hi = 0, len(t) - 1
         while hi - lo > 1:
             mid = (lo + hi) // 2
             lo, hi = (mid, hi) if t[mid] <= x else (lo, mid)
-        if v[lo] is None or v[hi] is None:
+        if x == t[lo]:
+            return v[lo]
+        if v[lo] is None or v[hi] is None or t[hi] == t[lo]:
             return None
         return v[lo] + (v[hi] - v[lo]) * (x - t[lo]) / (t[hi] - t[lo])
     row = _nearest(bench.hist_dps if chart == "dps" else bench.hist_dmm, x)
@@ -1010,7 +1134,7 @@ def cursor_readout(bench, chart):
 
 
 async def api_chart_cursor(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     if request.method == "GET":
         chart = request.query.get("chart")
         if chart not in CHARTS:
@@ -1020,14 +1144,16 @@ async def api_chart_cursor(request):
     chart = b.get("chart")
     if chart not in CHARTS:
         return jerr(400, "bad_chart", "chart must be dps, dmm or scope")
-    c = bench.cursors.setdefault(chart, {"mode": "off", "snap": "off", "ych": "ch1" if chart == "scope" else ("V" if chart == "dps" else "y")})
+    c = dict(bench.cursors.get(chart) or {"mode": "off", "snap": "off", "ych": "ch1" if chart == "scope" else ("V" if chart == "dps" else "y")})
     if b.get("mode") is not None and b["mode"] not in ("off", "x", "y", "xy"):
         return jerr(400, "bad_mode", "mode must be off, x, y or xy")
     for k in CURSOR_KEYS:
         if k in b and b[k] is not None:
             if k in ("x1", "x2", "y1", "y2"):
                 try:
-                    c[k] = float(b[k])
+                    c[k] = _chart_time(chart, b[k]) if k.startswith("x") else _f(b[k])
+                    if c[k] is None:
+                        raise ValueError()
                 except (TypeError, ValueError):
                     return jerr(400, "bad_value", f"{k} must be a number")
             else:
@@ -1035,6 +1161,9 @@ async def api_chart_cursor(request):
     if b.get("mode") is None and any(k in b for k in ("x1", "x2", "y1", "y2")) and c.get("mode") in (None, "off"):
         hasx, hasy = c.get("x1") is not None, c.get("y1") is not None
         c["mode"] = "xy" if hasx and hasy else "x" if hasx else "y"
+    if not isinstance(c.get("ych"), str):
+        return jerr(400, "bad_value", "ych must name a trace")
+    bench.cursors[chart] = c
     ro = cursor_readout(bench, chart)
     if request.headers.get("X-Bench-UI") != "1" or b.get("log"):
         bench.ensure_session(src_of(request, b), "cursor readout")
@@ -1071,11 +1200,15 @@ CORNERS = ("tl", "tr", "bl", "br")
 
 def norm_layout(d):
     """Validate a composite layout: main + up to 3 PiP tiles (16:9, width fraction, corner or x/y, opacity)."""
+    if not isinstance(d, dict) or not isinstance(d.get("pips", []), list):
+        raise ValueError("layout must be an object with a list of pips")
     main = d.get("main")
     if main not in SOURCES:
         raise ValueError(f"main must be one of {SOURCES}")
     pips = []
     for p in d.get("pips") or []:
+        if not isinstance(p, dict):
+            raise ValueError("pip must be an object")
         src = p.get("src")
         if src not in SOURCES or src == main:
             raise ValueError(f"pip source must be one of {SOURCES} and not the main view")
@@ -1086,8 +1219,11 @@ def norm_layout(d):
         if not 0.2 <= op <= 1.0:
             raise ValueError("opacity must be 0.2–1.0")
         q = {"src": src, "w": round(w, 4), "opacity": round(op, 3)}
-        if p.get("x") is not None and p.get("y") is not None:
-            q["x"], q["y"] = round(float(p["x"]), 4), round(float(p["y"]), 4)
+        if p.get("x") is not None or p.get("y") is not None:
+            x, y = _f(p.get("x")), _f(p.get("y"))
+            if x is None or y is None or not (0 <= x <= 1 and 0 <= y <= 1):
+                raise ValueError("pip coordinates must be fractions of the frame from 0 to 1")
+            q["x"], q["y"] = round(x, 4), round(y, 4)
         else:
             c = p.get("corner", "br")
             if c not in CORNERS:
@@ -1102,7 +1238,7 @@ def norm_layout(d):
 
 
 async def api_view_layout(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     comp = bench.settings["composite"]
     if request.method == "GET":
         return web.json_response({"ok": True, **comp})
@@ -1120,11 +1256,11 @@ async def api_view_layout(request):
 
 
 async def api_view_preset(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     comp = bench.settings["composite"]
     action = request.match_info["action"]
     b = await body(request) if request.method == "POST" else {}
-    name = (b.get("name") or "").strip()[:60]
+    name = b["name"].strip()[:60] if isinstance(b.get("name"), str) else ""
     if action == "list":
         return web.json_response({"ok": True, "presets": comp["presets"], "default": comp.get("default"), "current": comp["current"]})
     if not name:
@@ -1164,12 +1300,16 @@ def comp_windows(bench):
 
 async def api_comp_request(request):
     """Composite snapshot / record start|stop, executed by an open window. `preset` applies a preset first."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
+    if not isinstance(b.get("clean_video", False), bool):
+        return jerr(400, "bad_value", "clean_video must be true or false")
     action = b.get("action")
     if action not in ("snapshot", "record_start", "record_stop"):
         return jerr(400, "bad_action", "action must be snapshot, record_start or record_stop")
     if b.get("preset"):
+        if not isinstance(b["preset"], str):
+            return jerr(400, "bad_preset", "preset must be a string")
         comp = bench.settings["composite"]
         if b["preset"] not in comp["presets"]:
             return jerr(404, "not_found", f"no preset '{b['preset']}'")
@@ -1193,7 +1333,7 @@ async def api_comp_request(request):
 
 async def api_comp_ack(request):
     """Window → server: result of a comp_request that is not a snapshot upload (record start/stop)."""
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     b = await body(request)
     p = bench.pending_snaps.get(b.get("req"))
     if p and not p[0].done():
@@ -1203,41 +1343,46 @@ async def api_comp_ack(request):
 
 async def api_upload_composite(request):
     """Composite snapshot: composite PNG + clean microscope PNG (if in the layout); chart sources exported as PNG + CSV."""
-    bench = request.app["bench"]
-    reader = await request.multipart()
-    parts = {}
-    async for part in reader:
-        parts[part.name] = await part.read(decode=False)
+    bench = request.app[BENCH]
+    parts, meta = await _image_parts(request)
     comp_png = parts.get("composite")
-    meta = json.loads((parts.get("meta") or b"{}").decode() or "{}")
-    if not comp_png or not comp_png.startswith(b"\x89PNG"):
+    if not comp_png:
         return jerr(400, "not_png", "composite PNG missing")
+    try:
+        lay = norm_layout(meta.get("layout") or bench.settings["composite"]["current"])
+    except (TypeError, ValueError) as e:
+        return jerr(400, "bad_layout", str(e))
     rid = meta.get("req")
     pending = bench.pending_snaps.get(rid) if rid else None
     src = pending[1] if pending else ("ui" if request.headers.get("X-Bench-UI") == "1" else "api")
     label = pending[2] if pending else (meta.get("label") or "")[:200]
     s = bench.ensure_session(src, "composite snapshot")
-    stem = datetime.now().strftime("composite_%H%M%S_%f")[:-3]
+    stem = datetime.now().strftime("composite_%H%M%S_%f")
     files = {"composite": s.path("images", stem + ".png")}
     with open(files["composite"], "wb") as f:
         f.write(comp_png)
-    if parts.get("cam") and parts["cam"].startswith(b"\x89PNG"):
+    if parts.get("cam"):
         files["microscope_clean"] = s.path("images", stem + "_microscope_clean.png")
         with open(files["microscope_clean"], "wb") as f:
             f.write(parts["cam"])
-    lay = meta.get("layout") or bench.settings["composite"]["current"]
     charts = [x for x in [lay.get("main")] + [p["src"] for p in lay.get("pips", [])] if x in ("scope", "dps", "dmm")]
     now_ = time.time()
+    snapshot = _chart_snapshot(bench)
     for ch in charts:
         try:
             if ch == "scope":
-                csv_p, png_p = await asyncio.get_running_loop().run_in_executor(None, export_chart, bench, "scope", -1e9, 1e9, "composite source")
+                csv_p, png_p = await asyncio.get_running_loop().run_in_executor(None, export_chart, snapshot, "scope", -1e9, 1e9, "composite source")
             else:
-                csv_p, png_p = await asyncio.get_running_loop().run_in_executor(None, export_chart, bench, ch, now_ - 120, now_, "composite source")
+                csv_p, png_p = await asyncio.get_running_loop().run_in_executor(None, export_chart, snapshot, ch, now_ - 120, now_, "composite source")
             files[f"{ch}_png"], files[f"{ch}_csv"] = png_p, csv_p
         except Exception as e:  # noqa: BLE001
             files[f"{ch}_error"] = str(e)
     s.counts["images"] += 1
+    if bench.session is not s:
+        result = {"ok": False, "error": "session_changed", "message": "the session ended during composite export", "files": files}
+        if pending and not pending[0].done():
+            pending[0].set_result(result)
+        return web.json_response(result, status=409)
     ev = bench.event("composite", src, text=(label + " — " if label else "") + f"composite {lay.get('main')} + {', '.join(p['src'] for p in lay.get('pips', [])) or 'no PiP'}",
                      data={"file": files["composite"], "files": files, "layout": lay, "w": meta.get("w"), "h": meta.get("h")})
     if pending and not pending[0].done():
@@ -1246,7 +1391,7 @@ async def api_upload_composite(request):
 
 
 async def api_view_stats(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     out = [{"shell": (c.get("diag") or {}).get("shell"), **(c.get("comp") or {})} for c in bench.clients.values() if c.get("comp")]
     return web.json_response({"ok": True, "windows": out})
 
@@ -1265,41 +1410,56 @@ def _sync_json(bench, extra=None):
     out["device_flow"] = bool(os.environ.get("BJ_GITHUB_OAUTH_CLIENT_ID") or __import__("config").OAUTH_CLIENT_ID)
     if extra:
         out.update(extra)
+    out = json.loads(S.scrub(json.dumps(out)))
     bench.broadcast({"type": "sync", "info": out})
-    return web.json_response({"ok": True, **json.loads(S.scrub(json.dumps(out)))})
+    return web.json_response({"ok": True, **out})
 
 
 async def api_project(request):
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     action = request.match_info.get("action", "info")
     b = await body(request) if request.method == "POST" else {}
+    if action == "create" and not isinstance(b.get("use", True), bool):
+        return jerr(400, "bad_project", "use must be true or false")
+    switching = action == "use" or (action == "create" and b.get("use", True))
+    if switching:
+        if bench.session:
+            return jerr(409, "session_running", "stop the running session before switching projects")
+        await bench.sync.tick(commit_only=True)
+        if bench.session or bench.sync.dirty:
+            return jerr(409, "project_busy", "cannot switch with a running session or uncommitted changes")
     try:
         if action == "create":
             meta = bench.sync.create(b.get("name") or "")
             if b.get("use", True):
                 bench.sync.use(meta["slug"])
         elif action == "use":
-            if bench.session:
-                return jerr(409, "session_running", "stop the running session before switching projects")
+            if b.get("slug") is not None and not isinstance(b["slug"], str):
+                return jerr(400, "bad_project", "slug must be a string or null")
             bench.sync.use(b.get("slug") or None)
         elif action not in ("info", "list"):
             raise web.HTTPNotFound()
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         return jerr(400, "bad_project", str(e))
-    save_settings(bench.settings)
     if action in ("create", "use"):
+        save_settings(bench.settings)
         bench.event("sync", src_of(request, b), text=f"project {action}: {b.get('name') or b.get('slug') or 'none'}", need_session=False)
     return _sync_json(bench)
 
 
 async def api_sync(request):
     import sync as S
-    bench = request.app["bench"]
+    bench = request.app[BENCH]
     action = request.match_info["action"]
     b = await body(request) if request.method == "POST" else {}
     p = bench.sync.active()
+    methods = ("GET", "HEAD") if action in ("status", "gh") else ("POST", "DELETE") if action == "credential" else ("POST",)
+    if request.method not in methods:
+        raise web.HTTPMethodNotAllowed(request.method, methods)
     if action == "status":
         return _sync_json(bench)
+    if action == "gh":
+        return web.json_response({"ok": True, **await asyncio.to_thread(S.gh_status)})
     if not p:
         return jerr(409, "no_project", "no active project: create or pick one first")
     if action == "now":
@@ -1311,53 +1471,64 @@ async def api_sync(request):
     elif action == "config":
         if any(k in b for k in ("token", "password", "secret", "credential", "auth")):
             return jerr(403, "no_credentials_here", "credentials are entered in the Bench Journal window only (Journal › Project & sync)")
-        if "interval" in b:
-            iv = float(b["interval"])
-            if not 10 <= iv <= 3600:
-                return jerr(400, "range", "interval must be 10–3600 s")
-            p.sync["interval"] = iv
-        inc = p.sync.setdefault("include", dict(S.CATEGORIES))
-        for k, v in (b.get("include") or {}).items():
-            if k not in S.CATEGORIES:
-                return jerr(400, "bad_category", f"category must be one of {sorted(S.CATEGORIES)}")
-            inc[k] = bool(v)
+        iv = _f(b.get("interval", p.sync.get("interval", 60)))
+        if iv is None or not 10 <= iv <= 3600:
+            return jerr(400, "range", "interval must be 10–3600 s")
+        changes = b.get("include", {})
+        if not isinstance(changes, dict) or not changes.keys() <= S.CATEGORIES.keys():
+            return jerr(400, "bad_category", f"category must be one of {sorted(S.CATEGORIES)}")
         if "videos" in b:
-            inc["videos"] = bool(b["videos"])
-        if inc.get("videos"):
-            import shutil as _sh
-            if not _sh.which("git-lfs") and not os.path.exists("/opt/homebrew/bin/git-lfs"):
-                inc["videos"] = False
-                return jerr(409, "no_lfs", "videos sync through Git LFS, which is not installed")
-            S.git(p.folder, "lfs", "install", "--local")
+            changes["videos"] = b["videos"]
+        if any(not isinstance(v, bool) for v in changes.values()):
+            return jerr(400, "bad_category", "category values must be booleans")
+        inc = {**S.CATEGORIES, **p.sync.get("include", {}), **changes}
+        if inc["videos"]:
+            rc, _ = S.git(p.folder, "lfs", "install", "--local")
+            if rc:
+                return jerr(409, "no_lfs", "videos require Git LFS installed and configured for the project")
+        p.sync.update(interval=iv, include=inc)
         p.write_meta_files()
+        bench.sync.dirty = True
+        bench.sync.immediate_at = time.time()
     elif action == "credential":
         _ui_only(request)
+        if not isinstance(b.get("remove", False), bool):
+            return jerr(400, "bad_value", "remove must be true or false")
         if request.method == "DELETE" or b.get("remove"):
-            S.token_delete(); p.sync["auth"] = None
+            if p.sync.get("auth") == "token":
+                try:
+                    S.token_delete()
+                except S.CredentialError as e:
+                    return jerr(409, "keychain", str(e))
+            p.sync["auth"] = None
         elif b.get("auth") == "gh":
-            if not (S.gh_status().get("logged_in") and b.get("confirm")):
+            if not (b.get("confirm") is True and S.gh_status().get("logged_in")):
                 return jerr(409, "confirm", "confirm that Bench Journal may use the existing gh login")
             p.sync["auth"] = "gh"
         elif b.get("auth") == "token":
-            tok = str(b.get("token") or "").strip()
+            tok = b["token"].strip() if isinstance(b.get("token"), str) else ""
             if len(tok) < 20 or any(c.isspace() for c in tok):
                 return jerr(400, "bad_token", "that does not look like a GitHub token")
-            S.token_set(tok); p.sync["auth"] = "token"
+            try:
+                S.token_set(tok)
+            except S.CredentialError as e:
+                return jerr(409, "keychain", str(e))
+            p.sync["auth"] = "token"
         else:
             return jerr(400, "bad_auth", "auth must be gh or token")
-    elif action == "gh":
-        return web.json_response({"ok": True, **S.gh_status()})
     elif action in ("create", "link"):
         _ui_only(request)
-        owner, name = (b.get("owner") or "").strip(), (b.get("name") or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", owner) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name):
+        if not isinstance(b.get("owner"), str) or not isinstance(b.get("name"), str):
+            return jerr(400, "bad_repo", "owner and repo name are required")
+        owner, name = b["owner"].strip(), b["name"].strip()
+        if name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", owner) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name):
             return jerr(400, "bad_repo", "owner and repo name look wrong")
         tok = S.current_token(p.sync.get("auth"))
         if not tok:
             return jerr(409, "no_credential", "set a credential first (gh login or a fine-grained token)")
         if action == "create":
             private = b.get("private", True) is not False
-            if not private and not b.get("confirm_public"):
+            if not private and b.get("confirm_public") is not True:
                 return jerr(409, "confirm_public", "a public repo publishes your bench data (it can reveal unreleased hardware): confirm explicitly")
             loop = asyncio.get_running_loop()
             st0, me = await loop.run_in_executor(None, bench.sync.gh_api, "GET", "/user", tok)
@@ -1365,12 +1536,17 @@ async def api_sync(request):
             st, res = await loop.run_in_executor(None, bench.sync.gh_api, "POST", path, tok, {"name": name, "private": private, "auto_init": False,
                                                                                          "description": f"Bench Journal project: {p.name}"})
             if st not in (200, 201):
-                return jerr(409, "github", S.scrub(res.get("message") or f"HTTP {st}"))
+                return jerr(409, "github", S.scrub(res.get("message") or f"HTTP {st}", extra=[tok]))
         else:
             st, res = await asyncio.get_running_loop().run_in_executor(None, bench.sync.gh_api, "GET", f"/repos/{owner}/{name}", tok)
             if st != 200:
-                return jerr(409, "github", S.scrub(res.get("message") or f"HTTP {st}"))
-        bench.sync.set_remote(p, owner, name)
+                return jerr(409, "github", S.scrub(res.get("message") or f"HTTP {st}", extra=[tok]))
+        if bench.sync.state.get("active") != p.meta["slug"]:
+            return jerr(409, "project_changed", "the active project changed before the repository could be linked")
+        try:
+            bench.sync.set_remote(p, owner, name)
+        except ValueError as e:
+            return jerr(409, "git", str(e))
         bench.event("sync", src_of(request, b), text=f"{p.name}: GitHub repo {owner}/{name} {'created' if action == 'create' else 'linked'}"
                     + (" (private)" if action == "create" and b.get("private", True) is not False else ""), need_session=False)
         await bench.sync.tick(force=True)
@@ -1388,7 +1564,11 @@ async def api_sync(request):
         try:
             if b.get("step", "start") == "start":
                 res = await asyncio.get_running_loop().run_in_executor(None, post_form, "/login/device/code", {"client_id": cid, "scope": "repo"})
-                bench.device_flow = {"device_code": res.get("device_code"), "interval": res.get("interval", 5)}
+                if not res.get("device_code") or not res.get("user_code") or not res.get("verification_uri"):
+                    return jerr(409, "github", S.scrub(res.get("error_description") or "device sign-in unavailable"))
+                if bench.sync.state.get("active") != p.meta["slug"]:
+                    return jerr(409, "project_changed", "start device sign-in again for the active project")
+                bench.device_flow = {"device_code": res["device_code"], "interval": res.get("interval", 5)}
                 return web.json_response({"ok": True, "user_code": res.get("user_code"), "verification_uri": res.get("verification_uri"), "interval": res.get("interval", 5)})
             df = getattr(bench, "device_flow", None)
             if not df:
@@ -1397,8 +1577,15 @@ async def api_sync(request):
                                                                    {"client_id": cid, "device_code": df["device_code"], "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
         except Exception as e:  # noqa: BLE001
             return jerr(502, "github", S.scrub(str(e)))
+        if bench.device_flow is not df or bench.sync.state.get("active") != p.meta["slug"]:
+            return jerr(409, "project_changed", "start device sign-in again for the active project")
         if res.get("access_token"):
-            S.token_set(res["access_token"]); p.sync["auth"] = "token"; bench.device_flow = None
+            bench.device_flow = None
+            try:
+                S.token_set(res["access_token"])
+            except S.CredentialError as e:
+                return jerr(409, "keychain", str(e))
+            p.sync["auth"] = "token"
         elif res.get("error") in ("authorization_pending", "slow_down"):
             return web.json_response({"ok": True, "pending": True, "error": res.get("error")})
         else:

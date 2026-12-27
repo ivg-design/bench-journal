@@ -6,21 +6,21 @@
 //
 // The fake camera plays tests/make_calib_video.py's frame (a calibration slide: checkerboard, 10 mm bar, 1 mm ruler).
 // Chrome is started in a temp folder with a relative file name, so the camera label is just "demo-microscope.y4m".
+import { fileURLToPath } from 'node:url';
+import { requireEmulators } from './require_emulators.mjs';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { createRequire } from 'node:module'; import { execFileSync } from 'node:child_process';
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'node', 'x.js'));
 const puppeteer = require('puppeteer-core');
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
+const st = await requireEmulators(BASE);
 const OUT = path.resolve(process.argv[3] || path.join(HERE, '..', 'docs', 'images'));
 const PY = path.join(HERE, '..', '.venv', 'bin', 'python');
 const WIDTH = 1800;                       // saved width; rendered at 2880 and scaled down so text stays crisp
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const call = async (p, b, { ui = false, method } = {}) => (await fetch(BASE + p, { method: method || (b ? 'POST' : 'GET'),
   headers: { 'Content-Type': 'application/json', ...(ui ? { 'X-Bench-UI': '1' } : {}) }, body: b ? JSON.stringify(ui ? b : { author: 'agent', ...b }) : undefined })).json();
-const state = () => call('/api/state');
 
-let st = await state();
-for (let k = 0; k < 40 && !(st.dps.connected && st.o2.connected); k++) { await sleep(250); st = await state(); }
 if (!(st.dps.connected && st.o2.connected && st.dps.status.emulator === true && /^\/dev\/ttys\d+$/.test(st.dps.status.port) && /^\/dev\/ttys\d+$/.test(st.o2.status.port))) {
   console.log('ABORT: both instruments must be the pty emulators (start tests/testserver_up.sh)'); process.exit(2);
 }
@@ -29,7 +29,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bj-shots-'));
 const G = JSON.parse(execFileSync(PY, [path.join(HERE, 'make_calib_video.py'), path.join(tmp, 'demo-microscope.y4m')], { encoding: 'utf8' }));
 process.chdir(tmp);
 
-const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'bj-shots-profile-')),
+const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-first-run', '--use-file-for-fake-video-capture=demo-microscope.y4m'], defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 } });
 const page = await b.newPage(); const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
 const shot = async (name, sel) => {
