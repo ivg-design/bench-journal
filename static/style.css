@@ -12,9 +12,12 @@
   --f-ui: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   --f-num: "Geist Mono", ui-monospace, Menlo, monospace;
   --r: 7px; --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;
-  --bar-h: 46px;
+  --bar-h: 46px; --control-h: 34px;
 }
-* { box-sizing: border-box }
+* { box-sizing: border-box; scrollbar-color: var(--accent) var(--panel); scrollbar-width: thin }
+::-webkit-scrollbar { width: 9px; height: 9px }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: var(--panel) }
+::-webkit-scrollbar-thumb { background: var(--accent); border: 2px solid var(--panel); border-radius: 8px }
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--tx); font: 13px/1.4 var(--f-ui); font-feature-settings: "ss01";
   background: radial-gradient(1100px 620px at 4% -12%, var(--bg-glow-a) 0%, transparent 62%),
               radial-gradient(900px 560px at 106% 118%, var(--bg-glow-b) 0%, transparent 60%), var(--bg); }
@@ -39,7 +42,7 @@ kbd { font: 600 10px var(--f-num); padding: 0 4px; border: 1px solid var(--line-
 .sess-info b { color: var(--tx); font: 500 12px var(--f-num) }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none }
 .dot.live { background: var(--danger); box-shadow: 0 0 0 3px #e5484d33 }
-.views { display: flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 2px }
+.views { display: flex; background: var(--panel-2); border-radius: 6px }
 .views button { border: 0; background: transparent; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--mut); white-space: nowrap }
 .views button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600 }
 .views button.on kbd { color: var(--accent-ink); border-color: #0003 }
@@ -48,6 +51,10 @@ kbd { font: 600 10px var(--f-num); padding: 0 4px; border: 1px solid var(--line-
 .link-state { color: var(--danger); font-size: 14px } .link-state.ok { color: var(--ok) }
 
 /* ---------- controls */
+/* Keep the group outline inside the button height. Status chips, readouts and
+   color swatches keep their own sizing. Output controls can grow taller. */
+:where(button:not(.badge, .calchip, .syncchip, .mrow, .colors button), select, #sessName, .sp input) { min-height: var(--control-h) }
+.views, .seg, .tools { box-shadow: inset 0 0 0 1px var(--line-2) }
 input, select, textarea { background: #0e1115; border: 1px solid var(--line-2); border-radius: 5px; padding: 4px 7px; outline: none; min-width: 0 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent) }
 input[type=number] { font-family: var(--f-num) }
@@ -64,9 +71,9 @@ input[type=range] { accent-color: var(--accent) }
 .btn.tg.on { background: var(--accent-soft); border-color: var(--accent); color: #ffd08a }
 .glyph { display: block; flex: none; width: 26px; height: 26px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; pointer-events: none }
 .icon { background: transparent; border: 1px solid transparent; color: var(--mut); border-radius: 5px; cursor: pointer }
-.icon, .btn#calDel, .tools button, .ovlist li button { display: inline-grid; place-items: center; flex: none; padding: 0; width: 34px; height: 34px }
+.icon, .btn#calDel, .tools button, .ovlist li button { display: inline-grid; place-items: center; flex: none; padding: 0; width: var(--control-h); height: var(--control-h) }
 .icon:hover { border-color: var(--line-2); color: var(--tx) }
-.seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden }
+.seg { display: inline-flex; border-radius: 6px; overflow: hidden }
 .seg button { background: transparent; border: 0; padding: 3px 9px; cursor: pointer; color: var(--mut); font-size: 12px }
 .seg button + button { border-left: 1px solid var(--line-2) }
 .seg button.on { background: var(--accent-soft); color: #ffd08a }
@@ -126,9 +133,9 @@ body.mode-focus .col.side, body.solo .col.side { width: 360px; flex: none; overf
 .chartbox .ctool { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; flex: none; font-size: 11px; color: var(--dim) }
 .chartbox .ctool select, .chartbox .ctool input { padding: 1px 4px; font-size: 11px }
 .chartbox .ctool input { width: 58px }
-.chartbox .ctool button { white-space: nowrap; flex: none; background: transparent; border: 1px solid transparent; border-radius: 4px; color: var(--mut); cursor: pointer; padding: 0 5px; font-size: 11.5px; height: 20px }
+.chartbox .ctool button { white-space: nowrap; flex: none; background: transparent; border: 1px solid transparent; border-radius: 4px; color: var(--mut); cursor: pointer; padding: 0 5px; font-size: 11.5px }
 .ctool .chart-actions { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-left: auto }
-.ctool .chart-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 34px; height: 34px; padding: 0 3px }
+.ctool .chart-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: var(--control-h); padding: 0 3px }
 .ctool .ylim { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px }
 .chartbox .ctool button:hover { border-color: var(--line-2) }
 .chartbox .ctool button.on { border-color: var(--accent); color: #ffd08a; background: var(--accent-soft) }
@@ -166,13 +173,12 @@ body[data-o2mode=SCOPE] #cDmm .cstrip, body[data-o2mode=SCOPE] #cDmm .vstrip, bo
 .axis-zoom { flex: 1 0 235px; max-width: 440px }
 .axis-zoom b { color: var(--tx); font: 600 13px var(--f-num) }
 .axis-zoom input[type=range] { flex: 1; min-width: 82px; width: 100px; height: 30px; cursor: ew-resize; margin: 0 }
-.axis-zoom .sbtn { width: 30px; height: 30px; font-size: 24px; padding: 0; line-height: 1 }
+.axis-zoom .sbtn { flex: none; width: var(--control-h); font-size: 24px; padding: 0; line-height: 1 }
 .axis-zoom output { min-width: 44px; color: var(--accent); font: 12px var(--f-num) }
-.view-actions .sbtn { height: 30px }
 .view-pos { flex-wrap: wrap; min-width: 0 }
 .vstrip .xpos { width: 110px }
 .vstrip .mini { width: 160px; height: 22px; background: #0b0d10; border: 1px solid var(--line-2); border-radius: 3px; cursor: pointer }
-.zbadge { font: 600 10.5px var(--f-num); color: #ffd08a; background: var(--accent-soft); border: 1px solid #6b4a1a; border-radius: 4px; padding: 0 0 0 6px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
+.zbadge { font: 600 10.5px var(--f-num); color: #ffd08a; background: var(--accent-soft); box-shadow: inset 0 0 0 1px #6b4a1a; border-radius: 4px; padding: 0 0 0 6px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
 .zbadge button { background: var(--accent) !important; color: var(--accent-ink) !important; border: 0 !important; border-radius: 0 3px 3px 0 !important; font-weight: 600 }
 
 /* ---------- scope measurements */
@@ -216,7 +222,7 @@ body.mode-focus .ro b { font-size: clamp(28px, 3.4vw, 54px) }
 .sp label { width: 46px; color: var(--mut); font-size: 12px }
 .sp input { width: 88px; font-size: 15px; text-align: right; padding: 3px 6px }
 .sp input.dirty { border-color: var(--accent); color: #ffd08a }
-.sp .st { background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 4px; width: 30px; height: 30px; padding: 0; font-size: 26px; line-height: 1; cursor: pointer; color: var(--mut) }
+.sp .st { background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 4px; width: var(--control-h); padding: 0; font-size: 26px; line-height: 1; cursor: pointer; color: var(--mut) }
 .sp .st:hover { color: var(--tx) }
 .sp .u { color: var(--dim); width: 14px }
 .pending { font: 11px var(--f-num); color: var(--accent); flex: 1 }
@@ -303,7 +309,7 @@ body.mode-focus .sc-quick { display: none }
 .fgrid button { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 5px; padding: 4px 2px; cursor: pointer; font: 11.5px var(--f-num); color: var(--mut) }
 .fgrid button.on { border-color: var(--c-dmm); color: var(--c-dmm) }
 .fgrid button:disabled, .group button:disabled { opacity: .38; cursor: not-allowed }
-.ctl-scope .sc[data-v], .channel-device .sc, .sbtn[data-vd], .seg button[data-edge], .seg button[data-corner] { flex: none; width: 30px; height: 30px; padding: 0; font-size: 24px; line-height: 1 }
+.ctl-scope .sc[data-v], .channel-device .sc, .sbtn[data-vd], .seg button[data-edge], .seg button[data-corner] { flex: none; width: var(--control-h); padding: 0; font-size: 24px; line-height: 1 }
 body.o2-ro #pO2 .group button.on { opacity: 1 }
 
 /* ---------- microscope */
@@ -332,7 +338,7 @@ body.o2-ro #pO2 .group button.on { opacity: 1 }
 .camtools { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap }
 .camtools select { max-width: 220px }
 body.mode-all .camtools select { max-width: 120px }
-.tools { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden }
+.tools { display: inline-flex; flex-wrap: wrap; border-radius: 6px; overflow: hidden }
 .tools button { background: transparent; border: 0; cursor: pointer; color: var(--mut) }
 .tools button + button { border-left: 1px solid var(--line-2) }
 .tools button.on { background: var(--accent); color: var(--accent-ink) }
@@ -350,6 +356,7 @@ body.mode-all .camtools select { max-width: 120px }
 .calbox { font: 11.5px var(--f-num); color: var(--mut); line-height: 1.5 }
 .calbox b { color: var(--tx); font-weight: 500 } .calbox .warn { color: var(--accent) }
 .calchip { cursor: pointer; border: 0 }
+#calSel { flex: 1 1 100px }
 .calbox .pass, .calpanel .pass { color: var(--ok) } .calbox .fail, .calpanel .fail { color: #ff8d8f }
 /* calibration panel: floats over the image (not a <dialog>: the image stays usable for picking) */
 .calpanel { position: absolute; top: 30px; right: 8px; z-index: 3; width: min(318px, calc(100% - 16px)); max-height: calc(100% - 38px); overflow-y: auto; background: #12151a; border: 1px solid var(--line-2);
@@ -414,7 +421,7 @@ body.mode-all .camtools select { max-width: 120px }
 /* ---------- overlay context menu */
 .ctxmenu { position: fixed; z-index: 30; min-width: 210px; background: #14181df5; backdrop-filter: blur(8px); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px; box-shadow: 0 12px 34px #000a; display: flex; flex-direction: column }
 .ctxmenu header { font-size: 11px; color: var(--mut); padding: 5px 8px 4px; border-bottom: 1px solid var(--line); margin-bottom: 2px } .ctxmenu header small { color: var(--dim) }
-.ctxmenu button { text-align: left; background: transparent; border: 0; border-radius: 5px; padding: 5px 8px; cursor: pointer; color: var(--tx); font-size: 12.5px; display: flex; justify-content: space-between }
+.ctxmenu button { text-align: left; background: transparent; border: 0; border-radius: 5px; padding: 5px 8px; cursor: pointer; color: var(--tx); font-size: 12.5px; display: flex; align-items: center; justify-content: space-between }
 .ctxmenu button:hover:not(:disabled) { background: var(--panel-3) } .ctxmenu button:disabled { opacity: .4 }
 .ctxmenu .colors { display: flex; gap: 5px; padding: 4px 8px } .ctxmenu .colors button { width: 18px; height: 18px; padding: 0; border-radius: 4px; border: 1px solid #0006 }
 #ovCanvas.erase { cursor: cell }
@@ -522,6 +529,8 @@ body.mode-all .dps-body .delta:empty { display: none }
 body.mode-all .dps-body .main, body.mode-all .dps-body .chartbox { flex: 1 0 auto; min-height: auto }
 /* Ignore the previous uPlot canvas size when a toolbar wraps or the panel shrinks. */
 body.mode-all .dps-body .plot { min-height: 60px; contain: size }
+/* Keep the controls together when only the shorter legend needs to wrap. */
+body.mode-all .dps-body .ctool .u-legend { order: 1 }
 body.mode-all .camtools { gap: 4px }
 body.mode-all .camtools select { max-width: clamp(88px, 7vw, 120px) }
 body.mode-all .camtools .btn { padding-inline: 6px }
@@ -596,6 +605,7 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   .caltabs button { flex: none }
 }
 @media (max-width: 360px) {
+  .sp { min-width: 0; width: 100% }
   .tools { width: 100%; display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)) }
   .tools button { width: 100% }
 }
@@ -614,8 +624,8 @@ body.mode-focus[data-o2mode=SCOPE] .o2-body { flex-direction: column; gap: 8px }
 body.mode-focus[data-o2mode=SCOPE] .o2-body .side { width: 100%; order: -1; overflow: visible; padding: 0 }
 .ctl-scope { display: grid; grid-template-columns: auto auto auto minmax(290px, 1fr); column-gap: clamp(12px, 2vw, 36px); padding-block: 8px 10px; border-bottom: 1px solid var(--line) }
 .ctl-scope h3 { margin-bottom: 5px }
-.ctl-scope .row { gap: 5px; flex-wrap: nowrap; min-height: 32px }
-.ctl-scope .acquisition .btn, .ctl-scope select { height: 30px; font-size: 12px }
+.ctl-scope .row { gap: 5px; flex-wrap: nowrap; min-height: var(--control-h) }
+.ctl-scope .acquisition .btn, .ctl-scope select { font-size: 12px }
 .ctl-scope .acquisition .btn { padding-inline: 11px }
 .ctl-scope #selTb { width: 98px }
 .ctl-scope #trMode { width: 90px }
@@ -634,15 +644,14 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
 #cScope .ctool { min-height: 36px }
 #cScope .zbadge { flex: none; justify-content: space-between; width: 132px }
 #cScope .cstrip, #cScope .vstrip { padding-block: 8px; gap: 8px 12px }
-#cScope .cstrip .seg button { min-height: 26px; padding-inline: 9px }
-#cScope .cstrip .sbtn { height: 28px }
+#cScope .cstrip .seg button { padding-inline: 9px }
 #cScope .cstrip .cro b { width: 11ch; overflow: hidden; text-overflow: ellipsis }
 #cScope .cstrip .cro:empty::before, #cScope .cstrip:not(.mx):not(.my) .cro::before { content: none }
 #cScope .cstrip .cro { order: 1; flex-basis: 100%; gap: 8px 16px }
 #cScope .cstrip:not(.mx):not(.my) .cro { display: none }
 #cScope .cstrip [data-c=center] { margin-left: auto }
 #cScope .vstrip { display: grid; grid-template-columns: 58px repeat(2, minmax(0, 1fr)) 114px; align-items: center }
-#cScope .axis-zoom { display: grid; grid-template-columns: 12px 30px minmax(0, 1fr) 30px 52px; gap: 6px; max-width: none }
+#cScope .axis-zoom { display: grid; grid-template-columns: 12px var(--control-h) minmax(0, 1fr) var(--control-h) 52px; gap: 6px; max-width: none }
 #cScope .axis-zoom input, #cScope .view-pos input, #cScope .mini { width: 100%; min-width: 0; margin: 0 }
 #cScope .axis-zoom output { text-align: right; width: 52px; font-variant-numeric: tabular-nums }
 #cScope .view-actions { display: grid; grid-template-columns: 1fr 1fr }
@@ -657,7 +666,7 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
   #cScope .view-actions { grid-column: 3; grid-row: 1 }
   #cScope .view-pos { grid-template-columns: 58px 160px minmax(0, 1fr) 24% }
   #cScope .chart-actions { gap: 1px }
-  #cScope .ctool { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-height: 68px }
+  #cScope .ctool { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-height: calc(2 * var(--control-h) + 2px) }
   #cScope .ctool .grow { display: none }
   #cScope .chart-actions { grid-column: 1 / -1; justify-self: end; grid-row: 2 }
   #cScope .ctool .ylim:not([hidden]) { grid-column: 1 / -1; grid-row: 3 }
@@ -669,7 +678,7 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
   #cScope .axis-zoom { grid-column: 1 / -1 }
   #cScope .view-pos { grid-template-columns: 58px minmax(0, 1fr) }
   #cScope .view-pos input, #cScope .mini { grid-column: 1 / -1 }
-  #cScope .ctool { grid-template-columns: auto 1fr; min-height: 94px }
+  #cScope .ctool { grid-template-columns: auto 1fr; min-height: calc(3 * var(--control-h) + 4px) }
   #cScope .ctool .zbadge { grid-row: 2; grid-column: 1 / -1 }
   #cScope .ctool .chart-actions { grid-row: 3 }
   #cScope .ctool .ylim:not([hidden]) { grid-row: 4 }
@@ -685,14 +694,14 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
 .channel-device label { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 650; color: var(--c) }
 .channel-device input { accent-color: var(--c); margin: 0; width: 15px; height: 15px }
 .channel-device .device-caption { font: 12px var(--f-ui) }
-.channel-device .device-scale { display: grid; grid-template-columns: 30px var(--step-width) 30px; gap: 6px }
-.channel-device select { width: 100%; height: 30px; padding-inline: 6px; color: var(--tx); font: 12px var(--f-num) }
+.channel-device .device-scale { display: grid; grid-template-columns: var(--control-h) var(--step-width) var(--control-h); gap: 6px }
+.channel-device select { width: 100%; padding-inline: 6px; color: var(--tx); font: 12px var(--f-num) }
 .channel-device select:disabled { opacity: .85 }
-.channel-device .seg button { height: 28px; width: 38px; padding: 0 }
+.channel-device .seg button { width: 38px; padding: 0 }
 .channel-device .seg button.on { color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); opacity: 1 }
 .measpanel .yvc { display: grid; gap: 6px 20px; font-size: 12px }
 .channel-scale, .channel-zero { display: grid; align-items: center; gap: 6px }
-.channel-scale { grid-template-columns: 64px 30px var(--step-width) 30px }
+.channel-scale { grid-template-columns: 64px var(--control-h) var(--step-width) var(--control-h) }
 .channel-scale output { color: var(--c); font: 500 13px var(--f-num); text-align: center; white-space: nowrap }
 .channel-zero { grid-template-columns: 64px minmax(0, 1fr) 76px }
 .channel-zero input { width: 100%; height: 28px; margin: 0; accent-color: var(--c) }
@@ -747,7 +756,8 @@ body.mode-focus #cScope { container: chart / inline-size; min-width: 0 }
   .measpanel .mblk { padding: 8px }
   .measpanel .channel-device { grid-template-columns: minmax(55px, 1fr) auto auto; gap: 4px }
   .channel-device .device-caption { display: none }
-  .channel-device .device-scale { grid-template-columns: 30px 102px 30px; gap: 2px }
+  .measpanel .mblk { --step-width: 102px }
+  .channel-device .device-scale { gap: 2px }
   .channel-device select { padding-inline: 2px; font-size: 11px }
   .channel-device .seg button { width: 29px }
   .channel-readings { grid-template-columns: minmax(0,1fr); grid-template-rows: none; grid-auto-flow: row; margin-top: 4px }

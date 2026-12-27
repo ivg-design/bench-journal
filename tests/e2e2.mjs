@@ -140,6 +140,15 @@ try {
       }, id);
       check(`${keys ? 'key ' + k : 'top switcher'} focuses ${id} at full width without previews (${width}×${height})`,
         st.focus && st.shown.join() === id && st.pressed.join() === view && st.previews === 0 && near(st.width, st.available, 1), JSON.stringify(st));
+      if (id === 'pCam') {
+        const sizes = await ev(() => {
+          const controls = ['snapBtn', 'recBtn', 'camSel', 'calSel', 'calUse', 'calDel', 'calOpen', 'calCheckBtn'];
+          return controls.map(name => $(name).getBoundingClientRect().height);
+        });
+        check('Camera and calibration controls match the 34px icons', sizes.every(n => n === 34), sizes.join(', '));
+        check('Scrollable panels use the brand accent', await ev(() =>
+          getComputedStyle($('calSel').closest('.panel')).scrollbarColor.startsWith('rgb(227, 160, 58)')));
+      }
       if (keys) {
         const f = await fitReport();
         check(`focus ${id} fits 1440×900`, fitOk(f, id === 'pCam'), `panel over ${f.panels.map((p) => p.over)}; plots ${f.plots.map((p) => p[1] + '×' + p[2]).join(', ')}`);

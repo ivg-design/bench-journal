@@ -34,7 +34,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 log = logging.getLogger("bench")
 

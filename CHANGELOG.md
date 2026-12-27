@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.6.1 - 2026-12-27
+### Changed
+- Align buttons and dropdowns with 34 px icons and use orange scrollbar thumbs throughout the app.
+
 ## 0.6.0 - 2026-12-27
 ### Added
 - Save the 2C23T LCD directly over the open USB port. Import the confirmed screenshot into the Journal when the Mac can see the new file.
