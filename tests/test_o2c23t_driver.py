@@ -147,6 +147,70 @@ async def test_connect_status_shape(dev, emu):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode,query,key,reply,flag", [
+    ("DMM", "DMM:?", "dmm_state", "$DMMSTATE,1,0", "hold"),
+    ("SCOPE", "SCOPE:STATE?", "scope_state", "$SCOPESTATE,1,1,1,1,0,1,0,0,1,0,128,1", "running"),
+])
+async def test_status_missing_state_and_late_reply(monkeypatch, mode, query, key, reply, flag):
+    d = O2C23TDirect()
+    sent = []
+
+    async def silent(cmd):
+        sent.append(cmd)
+
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    monkeypatch.setattr(d, "_send", silent)
+    d._on_line(f"$MODE,{mode}")
+    for _ in range(4):
+        s = await asyncio.wait_for(d.call({"cmd": "status"}), 0.5)
+        assert s["ok"] and s[key] is None
+    assert sent == [query] and not d._waiters
+
+    # Advance just the retry deadline, without sleeping through the backoff.
+    d.t["stateRetryAt"][query] = 0
+    assert (await d.call({"cmd": "status"}))[key] is None
+    assert sent == [query, query]
+    d._on_line(reply)
+    assert (await d.call({"cmd": "status"}))[key][flag] is True
+    assert sent == [query, query]
+
+    # A cached late reply cannot substitute for an explicit control read-back.
+    wait = d._wait_for
+    timeouts = []
+
+    def short_wait(match, timeout):
+        timeouts.append(timeout)
+        return wait(match, 0.01)
+
+    monkeypatch.setattr(d, "_wait_for", short_wait)
+    if mode == "DMM":
+        r = await d.call({"cmd": "dmmset", "what": "hold", "value": "toggle"})
+        assert r["error"] == "timeout"
+    else:
+        r = await d.call({"cmd": "scopeset", "what": "single"})
+        assert r["error"] == "no_state"
+    assert sent == [query, query, query] and timeouts == [2.0]
+
+
+@pytest.mark.asyncio
+async def test_status_backoff_resets_on_reconnect(dev, emu, monkeypatch):
+    assert await until(lambda: dev.t["dmm"])
+
+    async def silent(cmd):
+        assert cmd == "DMM:?"
+
+    with monkeypatch.context() as m:
+        m.setattr(dev, "_send", silent)
+        assert (await dev.call({"cmd": "status"}))["dmm_state"] is None
+    await dev.release()
+    assert (await dev.connect(emu["port"]))["ok"]
+    assert await until(lambda: dev.t["dmm"])
+    await dev.call({"cmd": "status"})
+    assert await until(lambda: dev.t["dmmState"])
+    assert rx(emu).count("DMM:?") == 1
+
+
+@pytest.mark.asyncio
 async def test_unanswered_handshake_releases_port(emu, monkeypatch):
     d = O2C23TDirect()
 
@@ -193,6 +257,49 @@ async def test_mode_switch_confirmed(dev, emu):
 
 
 # ---------------------------------------------------------------- dmmset
+
+@pytest.mark.asyncio
+async def test_dmmset_cont_exact(dev, emu):
+    r = await dev.call({"cmd": "dmmset", "what": "func", "value": "cont"})
+    assert r["ok"] and r["func"] == r["reading"]["function"] == "CONT"
+    assert r["reading"]["unit"] == "Ω" and "requested_func" not in r
+    assert "MODE:CONT" in rx(emu)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested,reported,settled", [
+    ("CONT", "DIODE", True), ("CONT", "DIODE", False), ("CONT", "RES", True),
+    ("DIODE", "CONT", True), ("RES", "DIODE", True),
+])
+async def test_dmmset_cont_alias(monkeypatch, requested, reported, settled):
+    d = O2C23TDirect()
+    sent = []
+
+    async def send(cmd):
+        sent.append(cmd)
+        if cmd == f"MODE:{requested}":
+            d._on_line(f"$DMM,{reported},, ,HOLD")
+            if settled:
+                d._on_line(f"$DMM,{reported},OPEN,V,OK")
+        elif cmd == "DMM:?":
+            d._on_line("$DMMSTATE,0,0")
+
+    wait = d._wait_for
+    monkeypatch.setattr(d, "_wait_for", lambda match, timeout: wait(match, 0.1))
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    monkeypatch.setattr(d, "_send", send)
+    r = await d.call({"cmd": "dmmset", "what": "func", "value": requested})
+    if not settled or (requested, reported) != ("CONT", "DIODE"):
+        assert not r["ok"] and r["error"] == "no_confirm"
+        assert sent == [f"MODE:{requested}"]
+        return
+    assert sent == ["MODE:CONT", "DMM:?"]
+    assert r["ok"] and r["requested_func"] == "CONT" and r["func"] == "DIODE"
+    rd = r["reading"]
+    assert rd["function"] == d.t["dmm"]["function"] == "DIODE"
+    assert rd["raw"] == "OPEN" and rd["value"] is None and rd["overload"]
+    assert rd["unit"] == "V" and rd["status"] == "OK"
+
 
 @pytest.mark.asyncio
 async def test_dmmset_func_hold_rel(dev, emu):

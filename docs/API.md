@@ -22,10 +22,13 @@ Send a JSON object with finite numbers. Use JSON booleans for switches. Invalid 
 | GET `/api/events` | `?id=SESSION&limit=500` | oldest first, last 500 by default, `limit=0` for all |
 | GET `/api/sessions` | | session folders under the active project or the default session root |
 | POST `/api/session/start` | `{name, checklist?: "instruments"}` | start, or 409 `session_running` if another session is active |
+| POST `/api/session/resume` | `{id}` | reopen a stopped local session in the active project with its checklist, markers and event sequence. Returns 409 if another session is running or the journal cannot be resumed |
 | POST `/api/session/stop` | `{force?: bool}` | stop after recording and scope capture have finished |
 | POST `/api/session/export` | `{id?}` | `report.md` + `report.html` into the report folder |
 | POST `/api/note` | `{text}` | timeline note |
 | POST `/api/marker` | `{label}` | timeline marker |
+| POST `/api/events/remove` | `{session_id, started_ts, seq}` | remove a note or marker added from the Journal window |
+| POST `/api/events/restore` | `{session_id, started_ts, seq}` | undo the latest removal in the active session |
 | GET `/api/clients` | | open windows (browser / desktop) and what they show |
 | GET `/files/{session}/{path}` | | a file from a session folder |
 
@@ -38,6 +41,11 @@ Session IDs for events, file reads and exports resolve within the active project
 `reports/` directory. Finish recording before stopping a session. A 409 `capture_active` requires waiting
 for the capture. Use `{"force":true}` only to recover from an orphaned recording after a 409 `recording_active`.
 The server closes the file with the chunks it has received, so the video may be incomplete.
+
+Use the active session's `id` and `started_ts` from `/api/state` and the entry's `seq` from `/api/events`.
+Removing an entry leaves a gap in the sequence. Undo restores the same number and time.
+The active session's `/api/events` response includes `timeline.undo` (`{seq, type}` or `null`).
+Only entries with `source: "ui"` and type `note` or `marker` are eligible. Chart markers have separate controls.
 
 ## DPS-150
 | Method & path | Body | Does |
@@ -97,7 +105,7 @@ Errors: `no_device`, `ambiguous` (with `candidates`), `held` (another process ha
 | GET/POST `/api/chart/cursor` | `{chart, mode: off\|x\|y\|xy, x1?, x2?, y1?, y2?, ych?}` | cursors; returns Δt, 1/Δt, ΔY and the traces' values at X1/X2 |
 | POST `/api/chart/view` | `{chart, xrange?, yrange?, ch?, auto?, reset?, window?, y?, trace?, hold?}` | the displayed range, time window, Y limits and hold (never the instrument's settings) |
 | POST `/api/chart/export` | `{chart, window? \| t0, t1, label?}` | PNG + CSV into the session |
-| GET `/api/history` | `?chart=&t0=&t1=` | logged samples |
+| GET `/api/history` | `?chart=&t0=&t1=` | logged samples, downsampled to at most 4,000 rows. DMM rows contain `[unixSeconds, value, unit, function, overload, status]` |
 
 ## Microscope
 The camera runs in a Bench Journal window; these endpoints ask that window. Without one they fail with `no_camera_tab`
@@ -140,7 +148,7 @@ matches the camera and resolution, otherwise it is refused. Colours: `attention 
 | Method & path | Body | Does |
 |---|---|---|
 | GET `/api/project` | | active project, its remote (never with credentials) and sync state |
-| POST `/api/project/create` | `{name}` | new project folder + local git repository |
+| POST `/api/project/create` | `{name, layout?: "separate" \| "shared"}` | create a repository on `main` (default) or a shared worktree on `projects/<slug>`. Project details include `layout` and `branch`. Link each branch individually for GitHub sync |
 | POST `/api/project/use` | `{slug \| null}` | switch project (`null`: sessions go to the sessions folder root) |
 | GET `/api/sync/status`, POST `/api/sync/now\|pause\|resume` | | sync control |
 | POST `/api/sync/config` | `{interval?, include?: {category: bool}, videos?}` | what and how often; refuses any credential field |
@@ -160,7 +168,8 @@ Keychain projects share one token. Removing the `gh` choice only disconnects it 
 A 409 `keychain` means a save or removal failed. Check the credential status before retrying.
 
 ## WebSocket `/ws`
-Pushes `state`, instrument samples, `event` (each timeline event), `overlays`, `chart_marks`, `chart_cursor`,
+Pushes `state`, instrument samples, `event` (each timeline event), `timeline_changed` (removal or undo with
+`session_id`, `seq`, `timeline`, `counts` and the `restored` event on undo), `overlays`, `chart_marks`, `chart_cursor`,
 `view_layout`, `sync` (project details), `sync_progress` (project slug, status, last commit and last push)
 and requests to the windows (`snapshot_request`, `comp_request`, …). A client that only listens can ignore message
 types it doesn't know.

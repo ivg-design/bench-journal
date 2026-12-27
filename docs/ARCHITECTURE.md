@@ -7,7 +7,7 @@ benchctl / agents (HTTP) ───────────────┘     �
                                               ├─► DPS-150 driver ──► /dev/cu.* (USB 2E3C:5740)
                                               ├─► 2C23T driver ────► /dev/cu.* (USB 2E3C:5720)
                                               ├─► sessions folder (journal, CSV, images, video)
-                                              └─► git (per-project repository; optional push to GitHub)
+                                              └─► git (project repo or shared branch, optional push to GitHub)
 ```
 
 ## Server (`server/`)
@@ -65,7 +65,9 @@ MediaRecorder (H.264 MP4 where available) at 30 fps, dropping to 15 fps when a w
 chunks.
 
 ## Sync
-Each project is a folder with its own git repository. Session changes are committed after a debounce, immediately
+Each project has its own folder. Separate projects use independent repositories. Shared projects use worktrees
+of `<sessions_dir>/.bench-journal-shared.git`, one independent history per `projects/<slug>` branch. Each has its own
+remote name and explicit push refspec. Session changes are committed after a debounce, immediately
 on session stop, snapshots and checklist verdicts. Pushes are fast-forward only, retried with backoff when offline;
 a diverged remote stops sync and is shown in the UI. git authenticates through `GIT_ASKPASS` → `askpass.py`, which
 reads the token from the macOS Keychain (or uses the `gh` CLI's login). The remote URL never contains credentials.

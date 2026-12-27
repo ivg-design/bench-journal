@@ -127,7 +127,7 @@
     const val = !live ? '—' : m.overload ? 'OL' : m.value != null ? BJ.sig(m.value, 5) : '—'; g.fillText(val, x + pad, y + fs * 1.25);
     const vw = g.measureText(val).width; g.fillStyle = COL.mut; g.font = mono(fs * 0.36); g.fillText(m.unit || '', x + pad + vw + 10, y + fs * 1.25); g.restore();
     const ds = st.dmm_state || {}; g.font = mono(Math.max(11, fs * 0.18), 700); g.fillStyle = COL.acc; g.fillText([ds.hold ? 'HOLD' : '', ds.rel ? 'REL' : ''].join(' '), x + w - pad - fs * 1.2, y + fs * 0.32);
-    const rows = (BJ.hist.dmm || []).filter((r) => r[0] > Date.now() / 1000 - 120);
+    const rows = (BJ.hist.dmm || []).filter((r) => r[0] > Date.now() / 1000 - 120 && r[2] === m.unit && r[3] === m.function);
     const sy = y + fs * 1.45, sh = h - fs * 1.45 - pad; if (sh > 16) sparkline(rows, 1, x + pad, sy, w - 2 * pad, sh, COL.dmm);
   }
   function drawSource(src, x, y, w, h, isMain) {

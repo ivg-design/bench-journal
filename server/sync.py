@@ -1,6 +1,7 @@
 """Projects and per-project git sync (optional GitHub push).
 
-A project groups sessions: <sessions dir>/<project-slug>/ is a git repo holding its sessions (and reports/).
+A project groups sessions in <sessions dir>/<project-slug>/, either its own repository
+or an isolated worktree on an independent branch of the shared repository.
 Bench Journal commits to it locally ALWAYS; when a GitHub remote is configured it pushes after each commit.
 
 - Commit cadence: debounced (default every 60 s while data flows) plus immediately (2 s coalescing) on
@@ -23,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 from config import CONFIG_DIR
 
@@ -32,7 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ASKPASS = os.path.join(CONFIG_DIR, "askpass.sh")
 GITHUB_API = os.environ.get("BJ_GITHUB_API", "https://api.github.com")
 GITHUB_GIT = os.environ.get("BJ_GITHUB_GIT", "https://github.com")   # tests: file:///path/to/bare-repos
-IMMEDIATE = {"note", "marker", "chart_marker", "snapshot", "o2_capture", "composite", "session_start", "session_stop", "export", "calibration", "overlay"}
+SHARED_REPO = ".bench-journal-shared.git"
+IMMEDIATE = {"note", "marker", "chart_marker", "timeline_changed", "snapshot", "o2_capture", "composite", "session_start", "session_stop", "export", "calibration", "overlay"}
 CATEGORIES = {   # what can sync; videos off by default (LFS)
     "session": True, "events": True, "csv": True, "checklist": True, "images": True, "scope": True, "reports": True, "videos": False,
 }
@@ -110,12 +113,51 @@ def scrub(text, extra=()):
 
 
 # ---------------------------------------------------------------- git helpers
-def git(repo, *args, env=None, timeout=60):
+def _shared_repo(path):
+    # Never adopt an existing repository just because its name matches.
+    marker = path / "bench-journal"
+    return path.is_dir() and not path.is_symlink() and marker.is_file() and not marker.is_symlink()
+
+
+def _repo_error(repo, layout=None):
+    """Accept only ordinary repositories and our own reciprocal Git worktree links."""
+    folder = Path(repo)
+    dotgit = folder / ".git"
+    if not folder.is_symlink() and not dotgit.is_symlink():
+        if dotgit.is_dir() and layout != "shared":
+            return None
+        if dotgit.is_file() and layout != "separate":
+            try:
+                folder = folder.resolve()
+                common = folder.parent / SHARED_REPO
+                admin = common / "worktrees" / folder.name
+                if (_shared_repo(common) and not admin.parent.is_symlink() and not admin.is_symlink()
+                        and all(not (admin / f).is_symlink() for f in ("gitdir", "commondir", "HEAD", "index"))
+                        and dotgit.read_text().rstrip("\n") == f"gitdir: {admin}"
+                        and (admin / "gitdir").read_text().rstrip("\n") == str(folder / ".git")
+                        and (admin / "commondir").read_text().strip() == "../.."):
+                    if (admin / "HEAD").read_text().strip() != f"ref: refs/heads/projects/{folder.name}":
+                        return f"project worktree must be on branch projects/{folder.name}"
+                    return None
+            except (OSError, UnicodeError, RuntimeError):
+                pass
+            return "invalid project worktree"
+    return "project repository is missing"
+
+
+def git(repo, *args, env=None, timeout=60, layout=None):
+    if args[0] != "init":
+        error = _repo_error(repo, layout)
+        if error:
+            return 1, error
+    return _run_git(repo, *args, env=env, timeout=timeout)
+
+
+def _run_git(repo, *args, env=None, timeout=60):
     e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
     # Git normally walks up into the nearest enclosing repository. A missing project
     # must never redirect a command to a different working tree.
-    if args[0] != "init" and not os.path.isdir(os.path.join(repo, ".git")):
-        return 1, "project repository is missing"
+    e["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(repo))
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         e.pop(key, None)
     try:
@@ -132,6 +174,16 @@ def git(repo, *args, env=None, timeout=60):
 def slugify(name):
     s = re.sub(r"[^A-Za-z0-9._-]+", "-", (name or "").strip()).strip("-.").lower()
     return (s or "project")[:60]
+
+
+def _project_info(slug, meta):
+    layout = meta.get("layout", "separate")
+    return {"slug": slug, "name": meta["name"], "layout": layout,
+            "branch": _project_branch(slug, layout)}
+
+
+def _project_branch(slug, layout):
+    return f"projects/{slug}" if layout == "shared" else "main"
 
 
 def gitignore_text(cats):
@@ -173,9 +225,55 @@ class Project:
     def sync(self):
         return self.meta.setdefault("sync", {})
 
+    @property
+    def layout(self):
+        return self.meta.get("layout", "separate")
+
+    @property
+    def branch(self):
+        return _project_branch(self.meta["slug"], self.layout)
+
+    @property
+    def remote_name(self):
+        # Remote config is shared between worktrees. Never change a sibling's target.
+        return f"bench-{self.meta['slug']}" if self.layout == "shared" else "origin"
+
+    @property
+    def tracking_ref(self):
+        return f"refs/remotes/{self.remote_name}/{self.branch}"
+
+    def git(self, *args, **kwargs):
+        return git(self.folder, *args, layout=self.layout, **kwargs)
+
+    def _create_worktree(self):
+        folder = Path(self.folder).absolute()
+        common = folder.parent / SHARED_REPO
+        if not os.path.lexists(common):
+            common.mkdir()
+            for args in (("init", "-q", "--bare", "-b", "main"),
+                         ("--git-dir=.", "config", "user.name", "Bench Journal"),
+                         ("--git-dir=.", "config", "user.email", "bench-journal@localhost")):
+                rc, out = _run_git(common, *args)
+                if rc:
+                    raise ValueError(f"shared git setup failed: {out.strip()[:200]}")
+            (common / "bench-journal").touch(exist_ok=False)
+        if not _shared_repo(common) or (common / "worktrees").is_symlink():
+            raise ValueError("invalid shared project repository")
+        # An unborn branch starts with an empty index and no other project's ancestors.
+        rc, out = _run_git(common, "--git-dir=.", "-c", "worktree.useRelativePaths=false",
+                           "worktree", "add", "-q", "--orphan", "-b", self.branch, str(folder))
+        if rc:
+            raise ValueError(f"cannot create project branch: {out.strip()[:200]}")
+        error = _repo_error(self.folder, self.layout)
+        if error:
+            raise ValueError(error)
+
     def ensure_repo(self):
-        os.makedirs(self.folder, exist_ok=True)
-        if not os.path.isdir(os.path.join(self.folder, ".git")):
+        if self.layout == "shared":
+            self._create_worktree()
+        else:
+            os.makedirs(self.folder, exist_ok=True)
+        if self.layout == "separate" and not os.path.isdir(os.path.join(self.folder, ".git")):
             for args in (("init", "-q", "-b", "main"),
                          ("config", "user.name", self.sync.get("git_name") or "Bench Journal"),
                          ("config", "user.email", self.sync.get("git_email") or "bench-journal@localhost")):
@@ -251,19 +349,28 @@ class SyncManager:
         meta = self.projects().get(pid) if pid else None
         return Project(self.root, meta) if meta else None
 
-    def create(self, name):
+    def create(self, name, layout="separate"):
         if not isinstance(name, str) or not name.strip():
             raise ValueError("give the project a name")
+        if layout not in ("separate", "shared"):
+            raise ValueError("layout must be separate or shared")
         slug = slugify(name)
+        if layout == "shared":
+            # Git does not allow consecutive dots, a trailing dot, or a .lock suffix.
+            slug = re.sub(r"\.{2,}", ".", slug).rstrip(".")
+            if slug.endswith(".lock"):
+                slug = slug[:-5] + "-lock"
         if slug == "reports":
             raise ValueError("reports is reserved for exported reports")
         if slug in self.projects() or os.path.lexists(os.path.join(self.root, slug)):
             raise ValueError(f"a project '{slug}' exists already")
-        meta = {"name": name.strip()[:80], "slug": slug, "created": datetime.now().astimezone().isoformat(timespec="seconds"),
+        meta = {"name": name.strip()[:80], "slug": slug, "layout": layout, "created": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "sync": {"interval": 60, "include": dict(CATEGORIES), "paused": False, "remote": None, "auth": None}}
         p = Project(self.root, meta)
+        meta["branch"] = p.branch
         os.makedirs(self.root, exist_ok=True)
-        os.mkdir(p.folder)
+        if layout == "separate":
+            os.mkdir(p.folder)
         p.ensure_repo()
         self.last_commits[slug] = self._commit_now(p, f"{p.name}: project created")
         self.projects()[slug] = meta
@@ -305,6 +412,10 @@ class SyncManager:
         evs = self.pending
         if not evs:
             return f"{p.name}: data update"
+        # Do not put a removed note's text into the next commit message, including retried batches.
+        changed = {(e["session_id"], e["seq"]) for e in evs if e.get("type") == "timeline_changed"}
+        if changed:
+            evs = [e for e in evs if (e.get("session_id"), e.get("seq")) not in changed]
         cats = {**CATEGORIES, **p.sync.get("include", {})}
         sess = self.bench.session.name if self.bench.session and cats["session"] else p.name
         cnt = {}
@@ -333,28 +444,29 @@ class SyncManager:
         excluded = [":(glob)" + path + ("**" if path.endswith("/") else "")
                     for path in gitignore_text(cats).splitlines() if path.startswith(("*/", "reports/"))]
         if excluded:
-            rc, out = git(p.folder, "rm", "-rq", "--cached", "--ignore-unmatch", "--", *excluded)
+            rc, out = p.git("rm", "-rq", "--cached", "--ignore-unmatch", "--", *excluded)
             if rc:
                 raise ValueError(f"cannot exclude files: {out.strip()[:200]}")
-        rc, out = git(p.folder, "add", "-A")
+        rc, out = p.git("add", "-A")
         if rc:
             raise ValueError(f"git add failed: {out.strip()[:200]}")
-        rc, out = git(p.folder, "diff", "--cached", "--quiet")
+        rc, out = p.git("diff", "--cached", "--quiet")
         if rc == 0:
             return None
         if rc != 1:
             raise ValueError(f"git diff failed: {out.strip()[:200]}")
-        rc, out = git(p.folder, "commit", "-q", "-m", msg)
+        rc, out = p.git("commit", "-q", "-m", msg)
         if rc:
             raise ValueError(f"commit failed: {out.strip()[:200]}")
-        rc, sha = git(p.folder, "rev-parse", "--short", "HEAD")
+        rc, sha = p.git("rev-parse", "--short", "HEAD")
         if rc:
             raise ValueError(f"git rev-parse failed: {sha.strip()[:200]}")
         return {"sha": sha.strip(), "message": msg, "at": time.time()}
 
     def _save_batch(self, p, msg):
-        if not os.path.isdir(os.path.join(p.folder, ".git")):
-            raise ValueError("project repository is missing")
+        error = _repo_error(p.folder, p.layout)
+        if error:
+            raise ValueError(error)
         p.write_readme()
         return self._commit_now(p, msg)
 
@@ -408,13 +520,15 @@ class SyncManager:
         if not remote["url"].startswith("file://") and not p.sync.get("auth"):
             self.status.update(state="error", error="set a credential before syncing")
             return
-        rc, url = await asyncio.to_thread(git, p.folder, "remote", "get-url", "--push", "--all", "origin")
+        rc, url = await asyncio.to_thread(p.git, "remote", "get-url", "--push", "--all", p.remote_name)
         if rc or url.strip() != remote["url"]:
-            self.status.update(state="error", error="origin changed: link the repository again before syncing")
+            self.status.update(state="error", error=f"{p.remote_name} changed: link the repository again before syncing")
             return
         env = {"GIT_ASKPASS": ASKPASS, "BJ_AUTH": p.sync.get("auth") or "", "SSH_ASKPASS": "/usr/bin/false", "LC_ALL": "C"}
-        rc, out = await asyncio.to_thread(git, p.folder, "-c", "credential.helper=", "push", "-u",
-                                         "origin", "HEAD:refs/heads/main", env=env, timeout=120)
+        target = f"refs/heads/{p.branch}"
+        source = target if p.layout == "shared" else "HEAD"
+        rc, out = await asyncio.to_thread(p.git, "-c", "credential.helper=", "push", "--no-follow-tags",
+                                         "--recurse-submodules=no", "-u", p.remote_name, f"{source}:{target}", env=env, timeout=120)
         if rc == 0:
             self.last_push = time.time()
             self.retry_at = 0
@@ -431,9 +545,9 @@ class SyncManager:
             self.status.update(state=state, error=out.strip()[-300:])
 
     def ahead(self, p):
-        rc, out = git(p.folder, "rev-list", "--count", "origin/main..HEAD")
+        rc, out = p.git("rev-list", "--count", f"{p.tracking_ref}..HEAD")
         if rc != 0:
-            rc2, out2 = git(p.folder, "rev-list", "--count", "HEAD")
+            rc2, out2 = p.git("rev-list", "--count", "HEAD")
             return int(out2.strip() or 0) if rc2 == 0 else 0
         return int(out.strip() or 0)
 
@@ -441,6 +555,10 @@ class SyncManager:
         p = p or self.active()
         if not p:
             self.status = {"state": "none", "error": None, "pending": 0}
+            return self.status
+        error = _repo_error(p.folder, p.layout)
+        if error:
+            self.status.update(state="error", error=error, pending=0)
             return self.status
         self.status["pending"] = self.ahead(p) if p.sync.get("remote") else 0
         if p.sync.get("paused"):
@@ -457,12 +575,12 @@ class SyncManager:
         st = dict(self.refresh_status(p))
         st["error"] = scrub(st.get("error"))
         out = {"project": None, "status": st, "last_commit": self.last_commit, "last_push": self.last_push,
-               "projects": [{"slug": k, "name": v["name"]} for k, v in self.projects().items()]}
+               "projects": [_project_info(k, v) for k, v in self.projects().items()]}
         if p:
             s = dict(p.sync)
             s.pop("token", None)
             tok = current_token(s.get("auth"))
-            out["project"] = {"slug": p.meta["slug"], "name": p.name, "folder": p.folder, "sync": s,
+            out["project"] = {**_project_info(p.meta["slug"], p.meta), "folder": p.folder, "sync": s,
                               "credential": {"auth": s.get("auth"), "set": bool(tok), "last4": (tok[-4:] if tok and s.get("auth") == "token" else None)}}
         return out
 
@@ -484,8 +602,16 @@ class SyncManager:
 
     def set_remote(self, p, owner, name):
         url = f"{GITHUB_GIT}/{owner}/{name}.git"
-        rc, _ = git(p.folder, "remote", "get-url", "origin")
-        rc, out = git(p.folder, "remote", "set-url" if rc == 0 else "add", "origin", url)
+        rc, old_url = p.git("remote", "get-url", p.remote_name)
+        if rc:
+            tracking = ("-t", p.branch) if p.layout == "shared" else ()
+            rc, out = p.git("remote", "add", *tracking, p.remote_name, url)
+        else:
+            rc, out = p.git("remote", "set-url", p.remote_name, url)
+            if not rc and p.layout == "shared" and old_url.strip() != url:
+                # The cached tip belongs to the previous server. Only invalidate this
+                # project's tracking ref, never a local branch or a sibling's ref.
+                rc, out = p.git("update-ref", "--no-deref", "-d", p.tracking_ref)
         if rc:
             raise ValueError(f"cannot set remote: {out.strip()[:200]}")
         self.retry_at = 0

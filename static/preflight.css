@@ -1,0 +1,26 @@
+/* Keep the launch summary beside the server link and above the Journal when expanded. */
+#preflightBtn { color: var(--mut); font-size: 11.5px; font-weight: 550; padding-inline: 7px }
+#preflightBtn::after { content: '⌄'; display: inline-block; margin-left: 5px; transform: translateY(-1px) }
+#preflightBtn[aria-expanded=true] { color: var(--tx); background: var(--panel-3) }
+#preflightBtn[aria-expanded=true]::after { transform: rotate(180deg) }
+.bar:has(#preflight:not([hidden])) { z-index: 9 }
+#preflight {
+  position: absolute; right: 8px; top: calc(100% + 5px); width: min(320px, 100vw - 16px);
+  max-height: calc(100vh - var(--bar-h) - 14px); overflow: auto; padding: 14px 16px;
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 30px #0009;
+}
+#preflight h2, #preflight h3 { font: 600 13px var(--f-ui); margin: 0; letter-spacing: normal; text-transform: none }
+#preflight h3 { display: flex; justify-content: space-between; margin: 12px 0 5px; border-top: 1px solid var(--line); padding-top: 11px }
+#preflight h3 span { font: 12px var(--f-ui); color: var(--mut) }
+#preflight p { margin: 3px 0 0; overflow-wrap: anywhere }
+#preflight p:not(.hint) { font: 12px/1.5 var(--f-num) }
+#preflight p:empty { display: none }
+#preflight .hint { margin-top: 12px }
+@media (min-width: 1161px) and (max-width: 1290px) {
+  body:not(.solo) #syncChip { max-width: 112px }
+}
+@media (max-width: 460px) {
+  body:not(.solo) .bar-right, body:not(.solo) #syncChip { min-width: 0 }
+  #preflightBtn { padding-inline: 4px }
+  #preflightBtn::after { display: none }
+}

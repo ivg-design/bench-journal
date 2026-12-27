@@ -862,7 +862,7 @@ def c_record(a):
 def c_project(a):
     op, args = a.op, a.args
     if op == "create":
-        r = post("/api/project/create", {"name": " ".join(args)})
+        r = post("/api/project/create", {"name": " ".join(args), "layout": a.layout})
     elif op == "use":
         if len(args) != 1 or not args[0].strip():
             usage("project use SLUG|none")
@@ -874,6 +874,7 @@ def c_project(a):
         emit(r, "\n".join(f"{'*' if p and x['slug'] == p['slug'] else ' '} {x['slug']}  {x['name']}" for x in r.get("projects", [])) or "no projects")
     else:
         emit(r, (f"project {p['name']} ({p['slug']})\n  folder {p['folder']}\n  remote {(p['sync'].get('remote') or {}).get('url') or 'none (local commits only)'}\n"
+                 f"  layout {p.get('layout', 'separate')} · branch {p.get('branch', 'main')}\n"
                  f"  credential {p['credential']['auth'] or 'none'}{' • ' + p['credential']['last4'] if p['credential'].get('last4') else ''}\n  sync {r['status']['state']} pending {r['status']['pending']}")
              if p else "no active project (sessions go to the sessions folder root)")
 
@@ -922,6 +923,11 @@ def c_session(a):
             payload["checklist"] = "instruments"
         r = post("/api/session/start", payload)
         emit(r, f"session {r.get('session', {}).get('folder')}")
+    elif op == "resume":
+        if len(a.args) != 1:
+            usage("session resume SESSION_ID")
+        r = post("/api/session/resume", {"id": a.args[0]})
+        emit(r, f"resumed {r.get('session', {}).get('folder')}")
     elif op == "stop":
         if a.args:
             usage("session stop takes no session ID")
@@ -1052,6 +1058,7 @@ def build():
     rc.add_argument("action", choices=["start", "stop"]); rc.add_argument("--composite", action="store_true"); rc.add_argument("--preset")
     rc.add_argument("--clean-video", action="store_true", help="also record the clean microscope video"); rc.add_argument("--label"); rc.set_defaults(fn=c_record)
     pj = sp.add_parser("project", help="projects (a git repo of sessions)")
+    pj.add_argument("--layout", choices=["separate", "shared"], default="separate", help="create a separate repository or use a project branch in the shared repository")
     pj.add_argument("op", choices=["create", "list", "use", "info"]); pj.add_argument("args", nargs="*"); pj.set_defaults(fn=c_project)
     sy = sp.add_parser("sync", help="git / GitHub sync of the active project (credentials: in the app only)")
     sy.add_argument("op", choices=["status", "now", "pause", "resume", "config"])
@@ -1060,7 +1067,7 @@ def build():
     sy.set_defaults(fn=c_sync)
     n = sp.add_parser("note", help="timeline note"); n.add_argument("text", nargs="+"); n.set_defaults(fn=c_note)
     se = sp.add_parser("session", help="sessions")
-    se.add_argument("op", choices=["start", "instruments", "stop", "export", "list", "events"])
+    se.add_argument("op", choices=["start", "instruments", "resume", "stop", "export", "list", "events"])
     se.add_argument("args", nargs="*")
     se.add_argument("--limit", type=int, default=40)
     se.set_defaults(fn=c_session)

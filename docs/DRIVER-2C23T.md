@@ -48,6 +48,11 @@ Events: `{"type":"mode","value":"SCOPE"}` (only when the device's announced mode
 
 ## Behaviour notes
 
+- **DMM changes:** the direct driver forwards each received reading to the journal and WebSocket clients.
+  Some firmware sends changes only and leaves the optional switch query unanswered. Missing switch state
+  is shown as unknown. Background status queries back off independently of explicit control requests.
+- **Continuity:** OpenScope v2026.12.10 on HW4.0 can report `DIODE` after selecting `CONT`. A fresh, successful
+  reading in that combined mode can confirm the request. The driver preserves the reported function and unit.
 - **`mode` when already in that mode:** the device sends `$MODE` only on a real change (a fact from the firmware source), so a request for the current mode gets no reply. The driver accepts it if the announced mode, or a data stream less than 1.5 s old, already shows that mode. The reply then includes `"already": true`.
 - **`hold` / `rel` toggle:** the device is always told `1` or `0`. For a toggle the driver first asks `DMM:?` and sends the opposite of the reported state.
 - **`dmm` with `watch: N`:** one reply, `{"readings": N, "items": [...]}`, capped at 100.

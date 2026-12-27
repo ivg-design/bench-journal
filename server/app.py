@@ -5,6 +5,7 @@ to the browser over a WebSocket, records sessions to ~/Bench Sessions, and expos
 API for agents. See README.md.
 """
 import asyncio
+import csv
 import json
 import logging
 import math
@@ -102,6 +103,22 @@ class Bench:
             extras.broadcast_overlays(self)
 
     def driver_event(self, kind, ev):
+        if kind == "o2" and ev.get("type") == "dmm":
+            link = self.state["o2"]
+            status = link.get("status") or {}
+            if not link.get("connected") or ev["port"] != status.get("port"):
+                return
+            # Forward each change directly. A poll can span the entire time
+            # the probes were touching, including the return to OPEN.
+            ts = ev["at"]
+            reading = ev["reading"]
+            if self.last_dmm_at == reading["at"]:
+                return
+            self.record_dmm(ts, reading, "DMM")
+            status = dict(status, mode="DMM", dmm=reading, dmm_state=ev["state"])
+            self.state["o2"] = dict(link, status=status, at=ts)
+            self.broadcast({"type": "o2", "o2": self.state["o2"]})
+            return
         if ev.get("type") == "lost":
             self.invalidate_control(kind)
         name = "DPS-150" if kind == "dps" else "2C23T"
@@ -128,7 +145,7 @@ class Bench:
         if self.session:
             ev["t_rel"] = self.session.t_rel(ev["ts"])
             ev["session_id"] = self.session.id
-            ev["seq"] = self.session.counts["events"] + 1
+            ev["seq"] = self.session.last_seq + 1
             self.session.event(ev)
             if self.session.folder.startswith((self.sync.session_base() or "\0") + os.sep):
                 self.sync.on_event(ev)
@@ -246,6 +263,13 @@ class Bench:
             self.broadcast({"type": "dps", "dps": self.state["dps"]})
             await asyncio.sleep(max(0.05, (0.5 if r.get("ok") else 1.5) - (now() - t0)))
 
+    def record_dmm(self, ts, reading, mode):
+        self.last_dmm_at = reading["at"]
+        self.hist_dmm.append([ts, reading.get("value"), reading.get("unit"), reading.get("function"),
+                              reading.get("overload"), reading.get("status")])
+        if self.session and ts >= self.session.started:
+            self.session.dmm_row(ts, reading, mode)
+
     async def o2_loop(self):
         prev = {"connected": None, "mode": None, "reachable": None}
         while True:
@@ -254,16 +278,19 @@ class Bench:
             r = await self.o2.status()
             if epoch != self.control_epoch["o2"]:
                 continue
+            if (self.state["o2"].get("at") or 0) > t0 and r.get("ok"):
+                # A newer streamed sample arrived while this snapshot was in flight.
+                # Never rewind the readout or append the poll's older sample again.
+                await asyncio.sleep(0.05)
+                continue
             t = now()
             if r.get("ok") and r.get("connected", True):
                 self.state["o2"] = {"reachable": True, "connected": True, "status": r, "at": t, "link": extras.link_info(self, "o2")}
                 d = r.get("dmm") or {}
                 mode = str(r.get("mode") or "")
-                if d.get("at") and d.get("at") != self.last_dmm_at and (d.get("age_ms") or 0) < 3000:
-                    self.last_dmm_at = d.get("at")
-                    self.hist_dmm.append([round(t, 2), d.get("value"), d.get("unit"), d.get("function")])
-                    if self.session:
-                        self.session.dmm_row(t, d, mode)
+                if (mode.upper() == "DMM" and d.get("at") and d.get("at") != self.last_dmm_at
+                        and (d.get("age_ms") or 0) < 3000):
+                    self.record_dmm(t, d, mode)
                 if prev["connected"] is False:
                     self.event("o2_link", "device", text=f"connected: {r.get('port')}", data={"port": r.get("port")})
                 if prev["mode"] and mode != prev["mode"] and t > self.own_o2_write_until:
@@ -438,6 +465,79 @@ def session_folder(bench, sid):
     return safe_join(root, sid)
 
 
+def _read_closed_session(folder, sid, default_definition):
+    """Read a completed local journal before opening any of its files for append."""
+    for entry in os.scandir(folder):
+        if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+            raise ValueError("unexpected session entry")
+
+    def load(name):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            return json.load(f)
+
+    info = load("session.json")
+    if info["id"] != sid or info["running"] is not False or not info["stopped"]:
+        raise ValueError("choose a stopped session")
+    if not isinstance(info["name"], str) or not math.isfinite(info["started_ts"]):
+        raise ValueError("invalid session metadata")
+    definition = default_definition
+    if os.path.exists(os.path.join(folder, "checklist.json")):
+        saved = load("checklist.json")
+        if saved["checklist"] == "instruments":
+            definition = ckl.load_definition(ckl.INSTRUMENT_PATH)
+        if (saved["checklist"], saved["version"]) != (definition["id"], definition["version"]):
+            raise ValueError("the original checklist is unavailable")
+    checklist = ckl.ChecklistState(folder, definition)
+    marks = load("markers.json") if os.path.exists(os.path.join(folder, "markers.json")) else {}
+    if not all(isinstance(marks.get(key, []), list) for key in ("markers", "annotations", "levels")):
+        raise ValueError("invalid chart metadata")
+    seq = count = 0
+    with open(os.path.join(folder, "events.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            event = json.loads(line)
+            if event["session_id"] != sid or type(event["seq"]) is not int or event["seq"] <= seq:
+                raise ValueError("invalid event sequence")
+            seq = event["seq"]
+            count += 1
+    counts = info["counts"]
+    if (not count or count != counts["events"] or event["type"] != "session_stop" or
+            not all(type(v) is int and v >= 0 for v in counts.values())):
+        raise ValueError("incomplete journal")
+    history = deque(maxlen=HIST)
+    with open(os.path.join(folder, "dmm.csv"), newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            history.append([datetime.fromisoformat(r["t_iso"]).timestamp(), extras._f(r["value"]),
+                            r["unit"], r["function"], r["overload"] == "True", r["status"]])
+    return info, checklist, marks, history, seq
+
+
+async def api_session_resume(request):
+    bench = request.app[BENCH]
+    b = await body(request)
+    sid = b.get("id")
+    if bench.session:
+        return jerr(409, "session_running", "stop the current session first")
+    try:
+        folder = session_folder(bench, sid)
+        info, checklist, marks, history, seq = await asyncio.to_thread(
+            _read_closed_session, folder, sid, bench.default_checklist)
+        if bench.session or session_folder(bench, sid) != folder:
+            return jerr(409, "session_changed", "the active project or session changed")
+        s = Session(info["name"], folder, info["started_ts"], info.get("meta"))
+        s.counts.update(info["counts"])
+        s.last_seq = seq
+        s.write_json()
+    except (ValueError, TypeError, KeyError, OSError, csv.Error, OverflowError) as exc:
+        return jerr(409, "cannot_resume", str(exc))
+    bench.session, bench.last_session_id, bench.checklist = s, s.id, checklist
+    bench.markers, bench.annotations, bench.levels = (marks.get(k, []) for k in ("markers", "annotations", "levels"))
+    bench.hist_dmm = history
+    bench.event("session_resume", src_of(request, b), text="Resumed " + s.name)
+    bench.broadcast({**bench.public_state(), "history": {"dps": list(bench.hist_dps), "dmm": list(history)}})
+    bench.broadcast({"type": "chart_marks", **extras.chart_marks(bench)})
+    return web.json_response({"ok": True, "session": s.info()})
+
+
 async def api_sessions(request):
     bench = request.app[BENCH]
     root = session_root(bench)
@@ -498,7 +598,11 @@ async def api_events(request):
                     evs.append(json.loads(line))
                 except json.JSONDecodeError:
                     pass
-    return web.json_response({"ok": True, "session": sid, "events": list(evs)})
+    result = {"ok": True, "session": sid, "events": list(evs)}
+    if bench.session and bench.session.id == sid:
+        result["timeline"] = bench.session.timeline_state()
+        result["counts"] = dict(bench.session.counts)
+    return web.json_response(result)
 
 
 # ---- notes / markers
@@ -522,6 +626,38 @@ async def api_marker(request):
     bench.ensure_session(src, "marker")
     ev = bench.event("marker", src, text=label)
     return web.json_response({"ok": True, "event": ev})
+
+
+async def api_edit_entry(request):
+    bench = request.app[BENCH]
+    b = await body(request)
+    s = bench.session
+    if not s or s.id != b.get("session_id") or s.started != b.get("started_ts"):
+        return jerr(409, "session_changed", "This session is no longer active.")
+    seq = b.get("seq")
+    if type(seq) is not int or not 1 <= seq <= s.last_seq:
+        return jerr(400, "bad_seq", "Expected an event number from the current session.")
+    restore = request.match_info["action"] == "restore"
+    try:
+        entry = s.edit_entry(seq, restore)
+    except ValueError as exc:
+        return jerr(409, "cannot_edit", str(exc))
+    except OSError:
+        log.exception("could not update the timeline")
+        return jerr(500, "journal_write", "Could not save the timeline. Check the session folder.")
+    try:
+        s.write_json()
+    except OSError:
+        # The timeline itself was saved. Export and session stop also refresh these counts.
+        log.exception("could not refresh session counts")
+    change = {"type": "timeline_changed", "session_id": s.id, "seq": seq,
+              "timeline": s.timeline_state(), "counts": dict(s.counts)}
+    if s.folder.startswith((bench.sync.session_base() or "\0") + os.sep):
+        bench.sync.on_event(change)
+    if restore:
+        change["restored"] = entry
+    bench.broadcast(change)
+    return web.json_response({"ok": True, **change})
 
 
 # ---- microscope
@@ -1253,10 +1389,12 @@ def make_app():
     r.add_get("/ws", ws_handler)
     r.add_get("/api/state", api_state)
     r.add_post("/api/session/start", api_session_start)
+    r.add_post("/api/session/resume", api_session_resume)
     r.add_post("/api/session/stop", api_session_stop)
     r.add_post("/api/session/export", api_session_export)
     r.add_get("/api/sessions", api_sessions)
     r.add_get("/api/events", api_events)
+    r.add_post("/api/events/{action:remove|restore}", api_edit_entry)
     r.add_post("/api/note", api_note)
     r.add_post("/api/marker", api_marker)
     r.add_post("/api/snapshot", api_snapshot)

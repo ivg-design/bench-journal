@@ -29,12 +29,95 @@
   $('dmmFuncs').innerHTML = FUNCS.map(([f, l]) => `<button data-func="${f}" title="${f}">${l}</button>`).join('');
   $('genWave').innerHTML = WAVES.map((w, k) => `<option value="${k}">${w}</option>`).join('');
 
+  // The combined mode sends ohms on contact and volts on release. Keep the
+  // transitions on their own time-aligned track, separate from numeric Y.
+  const continuity = document.createElement('div');
+  continuity.id = 'continuity'; continuity.hidden = true;
+  continuity.innerHTML = '<div><b>Continuity</b><strong></strong><span></span></div><canvas aria-label="Open and closed probe history"></canvas>';
+  const contactMode = fn => fn === 'CONT' || fn === 'DIODE';
+  function contactState([, value, unit, fn, overload, status]) {
+    if (!contactMode(fn) || (status && status !== 'OK')) return null;
+    if (overload) return 'Open';
+    // Only classify low resistance. A diode voltage, even 0 V during
+    // release, isn't independent evidence that the tips made contact.
+    if (unit === 'Ω' && Number.isFinite(value) && value >= 0 && value < 50) return 'Closed';
+    return null;
+  }
+  function prepareDmm(rows, chart) {
+    if (!rows.length) { chart.contacts = []; return rows; }
+    const [, , unit, fn] = rows.at(-1);
+    const events = [];
+    let start = rows.length - 1;
+    while (start && rows[start - 1][3] === fn) start--;
+    const visible = rows.slice(start);
+    if (contactMode(fn)) {
+      for (const row of visible) {
+        const state = contactState(row);
+        if (state && events.at(-1)?.state !== state) events.push({ t: row[0], state, value: row[1] });
+      }
+    }
+    chart.contacts = events;
+    // Break the line across ranges. Never plot volts on an ohms axis.
+    return visible.map(r => r[2] === unit ? r : [r[0], null]);
+  }
+  function drawContacts(chart, x0, x1) {
+    const events = chart.contacts || [];
+    const last = events.at(-1);
+    continuity.hidden = !live || st.mode !== 'DMM' || !contactMode(st.dmm?.function) || !last;
+    if (continuity.hidden) return;
+    const badge = continuity.querySelector('strong');
+    const note = continuity.querySelector('span');
+    const hit = events.findLast(e => e.state === 'Closed');
+    const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
+    const m = st.dmm;
+    const current = contactState([0, m.value, m.unit, m.function, m.overload, m.status]);
+    const recent = Number.isFinite(m.age_ms) && m.age_ms >= 0 && m.age_ms < 3000;
+    badge.textContent = chart.hold ? 'Held' : !current ? '—' : recent ? current : 'Last ' + current.toLowerCase();
+    badge.classList.toggle('closed', !chart.hold && recent && current === 'Closed');
+    note.textContent = hit ? `Last closed · ${BJ.sig(hit.value, 5)} Ω · ${clock(hit.t)}` : `Open · ${clock(last.t)}`;
+    const canvas = continuity.querySelector('canvas');
+    const w = canvas.clientWidth, h = canvas.clientHeight, ratio = devicePixelRatio;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(ratio, ratio);
+    const u = chart.u;
+    // uPlot applies setScale asynchronously. Use the requested time range
+    // so short pulses line up with their markers on the current frame.
+    const x = t => (u.bbox.left + u.bbox.width * (t - x0) / (x1 - x0)) / ratio;
+    const left = Math.max(44, u.bbox.left / ratio), right = u.bbox.left / ratio + u.bbox.width / ratio;
+    const y = e => e.state === 'Closed' ? 9 : h - 9;
+    ctx.font = '10px Geist Mono, monospace'; ctx.textBaseline = 'middle';
+    for (const state of ['Open', 'Closed']) {
+      const cy = y({ state });
+      ctx.fillStyle = '#a5afbc'; ctx.fillText(state, 1, cy);
+      ctx.fillStyle = '#303b44'; ctx.fillRect(left, cy, right - left, 1);
+    }
+    ctx.beginPath(); ctx.rect(left, 0, right - left, h); ctx.clip();
+    ctx.lineWidth = 2;
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i], next = events[i + 1];
+      const a = x(e.t), b = next ? x(next.t) : right;
+      if (a > right || b < left) continue;
+      const closed = e.state === 'Closed';
+      if (closed) {
+        ctx.fillStyle = 'rgba(95,207,138,0.2)';
+        ctx.fillRect(a, 9, Math.max(2, b - a), h - 18);
+      }
+      ctx.strokeStyle = ctx.fillStyle = closed ? '#82d39a' : '#94a8be';
+      ctx.beginPath(); ctx.moveTo(a, y(e)); ctx.lineTo(b, y(e));
+      if (next) ctx.lineTo(b, y(next));
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(a, y(e), 3, 0, Math.PI * 2); ctx.fill();
+    }
+  }
   const dmmChart = new BJ.ChartBox($('cDmm'), {
-    id: 'dmm', history: 'dmm', source: () => H.dmm,
-    series: [{ label: 'DMM', stroke: '#82d39a', scale: 'y', col: 1 }], scales: { y: { unit: '', label: 'DMM' } }, axes: [{ scale: 'y', unit: '' }],
+    id: 'dmm', history: 'dmm', source: () => H.dmm, prepareRows: prepareDmm, drawTrace: drawContacts,
+    series: [{ label: 'DMM', stroke: '#82d39a', scale: 'y', col: 1, points: { show: true, size: 5 } }], scales: { y: { unit: '', label: 'DMM' } }, axes: [{ scale: 'y', unit: '' }],
     yChoices: [{ key: 'y', label: 'DMM', scale: 'y', series: 1, color: '#82d39a' }],
     markerText: (m) => `${BJ.sig(m.values.value, 5)} ${m.values.unit || ''}`,
   });
+  dmmChart.plotEl.before(continuity);
   const parseVdivV = (lbl) => { const m = /^(\d+(?:\.\d+)?)\s*(M|MV|V)$/i.exec(String(lbl || '').trim()); return m ? (/^m/i.test(m[2]) ? +m[1] / 1000 : +m[1]) : null; };
   const scopeChart = new BJ.ChartBox($('cScope'), {
     id: 'scope', time: false, frame: () => scopeFrame(),
@@ -78,10 +161,11 @@
       H.dmm.length = 0;
       for (const row of d.history.dmm) {
         const key = `${row[3]}|${row[2]}`;
-        if (key !== dmmKey) { H.dmm.length = 0; stats = null; dmmKey = key; }
+        if (key !== dmmKey) { stats = null; dmmKey = key; }
         H.dmm.push(row);
       }
       lastReading = st.dmm?.at;
+      if (!stats) $('mStats').textContent = '';
       dmmChart.render();
     }
     if (d.scope) onScope({ scope: d.scope });
@@ -106,23 +190,28 @@
     document.querySelectorAll('#modeRow .mode').forEach((b) => b.classList.toggle('on', mode === b.dataset.mode.toUpperCase()));
     // DMM
     const m = st.dmm || {};
-    const fresh = live && m.value !== undefined && (m.age_ms || 0) < 3000 && mode === 'DMM';
+    const fresh = live && (Number.isFinite(m.value) || m.overload) &&
+      Number.isFinite(m.age_ms) && m.age_ms >= 0 && m.age_ms < 3000 && mode === 'DMM';
     $('mVal').textContent = !live ? '—' : m.overload ? 'OL' : m.value !== undefined && m.value !== null ? BJ.sig(m.value, 5) : '—';
-    $('mVal').style.opacity = fresh ? 1 : 0.35;
+    $('mVal').style.opacity = fresh ? 1 : live && mode === 'DMM' ? 0.78 : 0.35;
     $('mUnit').textContent = live ? m.unit || '' : '';
-    $('mFn').textContent = live ? `${m.function || '—'}${fresh ? '' : ' (stale)'}` : '—';
+    $('mFn').textContent = live && m.function ? `${m.function}${fresh ? '' : ' (last received)'}` : '—';
     const ds = st.dmm_state || {};
-    $('mFlags').innerHTML = [ds.hold ? '<span class="flag">HOLD</span>' : '', ds.rel ? `<span class="flag">REL ${BJ.sig(ds.ref, 4)}</span>` : ''].filter(Boolean).join(' ') || (live ? 'auto range' : '');
+    const switchesKnown = typeof ds.hold === 'boolean' && typeof ds.rel === 'boolean';
+    $('mFlags').innerHTML = !live || mode !== 'DMM' ? '' : !switchesKnown ? 'HOLD/REL unknown' :
+      [ds.hold ? '<span class="flag">HOLD</span>' : '', ds.rel ? `<span class="flag">REL ${BJ.sig(ds.ref, 4)}</span>` : ''].filter(Boolean).join(' ') || 'auto range';
     $('mHold').classList.toggle('on', !!ds.hold); $('mRel').classList.toggle('on', !!ds.rel);
     document.querySelectorAll('#dmmFuncs [data-func]').forEach((b) => b.classList.toggle('on', b.dataset.func === m.function));
-    if (!replay && fresh && d.at && (!m.at || m.at !== lastReading)) {
+    if (!replay && live && mode === 'DMM' && d.at && m.function && Number.isFinite(m.age_ms) &&
+        m.age_ms >= 0 && m.age_ms < 3000 && (!m.at || m.at !== lastReading)) {
       lastReading = m.at;
       const key = `${m.function}|${m.unit}`;
-      if (key !== dmmKey) { dmmKey = key; H.dmm.length = 0; stats = null; }
+      if (key !== dmmKey) { dmmKey = key; stats = null; }
       const last = H.dmm[H.dmm.length - 1];
       if (!last || last[0] !== d.at) {
-        H.dmm.push([d.at, m.overload ? null : m.value, m.unit, m.function]); if (H.dmm.length > 1800) H.dmm.shift();
-        if (!m.overload && typeof m.value === 'number') { stats = stats || { n: 0, sum: 0, min: Infinity, max: -Infinity }; stats.n++; stats.sum += m.value; stats.min = Math.min(stats.min, m.value); stats.max = Math.max(stats.max, m.value); }
+        H.dmm.push([d.at, m.overload ? null : m.value, m.unit, m.function, m.overload, m.status]); if (H.dmm.length > 1800) H.dmm.shift();
+        if (fresh && !m.overload && typeof m.value === 'number') { stats = stats || { n: 0, sum: 0, min: Infinity, max: -Infinity }; stats.n++; stats.sum += m.value; stats.min = Math.min(stats.min, m.value); stats.max = Math.max(stats.max, m.value); }
+        if (contactMode(m.function)) dmmChart.render();
       }
     }
     $('mStats').textContent = stats ? `min ${BJ.sig(stats.min, 4)} · avg ${BJ.sig(stats.sum / stats.n, 4)} · max ${BJ.sig(stats.max, 4)} (${stats.n})` : '';
@@ -277,7 +366,11 @@
   $('trSrc').onchange = () => scope({ what: 'trig', src: +$('trSrc').value });
   $('trLevel').onchange = () => scope({ what: 'trig', level: +$('trLevel').value });
   $('trLevel').oninput = () => { const ss = st.scope_state; if (ss) { const mv = trigMv(ss); if (mv) $('trLevelV').textContent = `${BJ.sig(((+$('trLevel').value - 128) * mv * 754 / 20000) / 1000, 3)} V`; } };
-  document.querySelectorAll('[data-func]').forEach((b) => (b.onclick = async () => { const r = await BJ.api('/api/o2/dmm', { what: 'func', value: b.dataset.func }); msg(r, `DMM → ${b.dataset.func}`); }));
+  document.querySelectorAll('[data-func]').forEach((b) => (b.onclick = async () => {
+    const r = await BJ.api('/api/o2/dmm', { what: 'func', value: b.dataset.func });
+    msg(r, r.requested_func === 'CONT' && r.func === 'DIODE'
+      ? 'Continuity selected · meter reports DIODE' : `DMM → ${b.dataset.func}`);
+  }));
   $('mHold').onclick = async () => msg(await BJ.api('/api/o2/dmm', { what: 'hold', value: 'toggle' }), 'hold toggled');
   $('mRel').onclick = async () => msg(await BJ.api('/api/o2/dmm', { what: 'rel', value: 'toggle' }), 'rel toggled');
   $('mStatReset').onclick = () => { stats = null; $('mStats').textContent = ''; };

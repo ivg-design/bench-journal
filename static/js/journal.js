@@ -27,10 +27,48 @@ function evText(e) {
     default: return e.text || JSON.stringify(d);
   }
 }
-function addEvent(e, live) {
+let lastSeq = 0, timelineRevision = 0, incoming = null;
+function showUndo(entry) {
+  $('tlRemoval').hidden = !entry;
+  $('tlRemoved').textContent = entry ? (entry.type === 'note' ? 'Note removed' : 'Marker removed') : '';
+  $('tlUndo').onclick = entry ? () => editEntry('restore', entry.seq, $('tlUndo')) : null;
+}
+async function editEntry(action, seq, button) {
+  const s = BJ.S.session;
+  if (!s || button.disabled) return;
+  button.disabled = true;
+  const r = await BJ.api('/api/events/' + action, { session_id: s.id, started_ts: s.started_ts, seq });
+  button.disabled = false;
+  if (r.ok) receive(r);
+  else BJ.toast(r.message, true);
+}
+function applyChange(d) {
+  const s = BJ.S.session;
+  if (!s || s.id !== d.session_id || s.started_ts !== d.timeline.started_ts || d.timeline.revision <= timelineRevision) return;
+  // An HTTP response can overtake another window's WebSocket updates.
+  if (d.timeline.revision > timelineRevision + 1 || d.timeline.last_seq > lastSeq) {
+    loadEvents(s);
+    return;
+  }
+  timelineRevision = d.timeline.revision;
+  s.counts = d.counts;
+  const i = BJ.S.events.findIndex((e) => e.seq === d.seq);
+  if (d.restored) {
+    if (i === -1) addEvent(d.restored, false, true);
+  } else if (i !== -1) {
+    $('timeline').children[BJ.S.events.length - 1 - i].remove();
+    BJ.S.events.splice(i, 1);
+    $('tlCount').textContent = BJ.S.events.length;
+  }
+  showUndo(d.timeline.undo);
+}
+function addEvent(e, live, restored = false) {
   if (!BJ.S.session || (e.session_id && e.session_id !== BJ.S.session.id)) return;
-  if (e.seq != null && e.seq <= BJ.S.events.at(-1)?.seq) return;
-  BJ.S.events.push(e);
+  if (!restored && e.seq != null && e.seq <= lastSeq) return;
+  lastSeq = Math.max(lastSeq, e.seq || 0);
+  const next = restored ? BJ.S.events.findIndex((other) => other.seq > e.seq) : -1;
+  const i = next === -1 ? BJ.S.events.length : next;
+  BJ.S.events.splice(i, 0, e);
   const li = document.createElement('li');
   const cls = { note: 'note', marker: 'marker', dps_refused: 'bad', o2_refused: 'bad', dps_on: 'on', checklist: 'ck', snapshot: 'media', o2_capture: 'media', rec_stop: 'media', rec_start: 'media', chart_marker: 'mk', overlay: 'media', calibration: 'media', chart_export: 'media' }[e.type] || '';
   const agent = e.source && e.source.startsWith('api:');
@@ -38,9 +76,23 @@ function addEvent(e, live) {
   li.innerHTML = `<span class="tt" title="${BJ.esc(e.t)}">${BJ.hms(e.t_rel)}</span><span class="ty">${BJ.esc(TYPE[e.type] || e.type)}</span><span class="tx">${BJ.esc(evText(e))}</span>` + (e.source && e.source !== 'ui' ? `<span class="by">${BJ.esc(e.source)}</span>` : '');
   const img = ['snapshot', 'composite'].includes(e.type) ? e.data?.file : e.type === 'o2_capture' ? e.data?.png : e.type === 'chart_export' ? e.data?.png : null;
   if (img && BJ.fileUrl(img)) { const im = document.createElement('img'); im.alt = `${TYPE[e.type] || e.type} at ${BJ.hms(e.t_rel)}`; im.src = BJ.fileUrl(img); im.loading = 'lazy'; li.appendChild(im); }
-  $('timeline').prepend(li);
+  if (e.source === 'ui' && (e.type === 'note' || e.type === 'marker') && Number.isInteger(e.seq)) {
+    const button = document.createElement('button');
+    button.className = 'btn ghost remove-entry';
+    button.textContent = 'Remove';
+    button.setAttribute('aria-label', `Remove ${e.type} at ${BJ.hms(e.t_rel)}`);
+    button.onclick = () => editEntry('remove', e.seq, button);
+    li.classList.add('editable');
+    li.appendChild(button);
+  }
+  const list = $('timeline');
+  list.insertBefore(li, list.children[list.children.length - i] || null);
   $('tlCount').textContent = BJ.S.events.length;
-  if (live && BJ.S.session) { BJ.S.session.counts = BJ.S.session.counts || {}; BJ.S.session.counts.events = e.seq ?? ((BJ.S.session.counts.events || 0) + 1); }
+  if (live) {
+    const counts = BJ.S.session.counts;
+    counts.events++;
+    if (e.type === 'note') counts.notes++;
+  }
   if (live && e.type === 'note' && e.source && e.source.startsWith('api')) BJ.toast(`Note from ${e.source.slice(4) || 'agent'}: ${e.text}`);
 }
 $('noteBtn').onclick = async () => {
@@ -185,23 +237,46 @@ $('ckBody').addEventListener('keydown', async (e) => {
   if (e.key === 'Enter' && e.target.dataset.note) { e.preventDefault(); const r = await BJ.api('/api/checklist/step', { step: e.target.dataset.note, note: e.target.value }); if (!r.ok) BJ.toast(`${r.error}: ${r.message}`, true); else BJ.toast(`Note saved for ${e.target.dataset.note}`); }
 });
 
-  BJ.on('event', (d) => addEvent(d.event, true));
+  function receive(d) {
+    if (incoming) incoming.push(d);
+    else if (d.type === 'timeline_changed') applyChange(d);
+    else addEvent(d.event, true);
+  }
+  BJ.on('event', receive);
+  BJ.on('timeline_changed', receive);
   BJ.on('checklist', (d) => { BJ.S.ckState = d.state; renderChecklist(); });
-  function resetEvents() { BJ.S.events = []; $('timeline').replaceChildren(); $('tlCount').textContent = '0'; }
-  BJ.on('session', async ({ session, changed }) => {
+  function resetEvents() {
+    BJ.S.events = [];
+    lastSeq = timelineRevision = 0;
+    $('timeline').replaceChildren();
+    $('tlCount').textContent = '0';
+    showUndo(null);
+  }
+  BJ.on('session', ({ session, changed }) => {
     const version = ++revision;
     if (changed) {
       resetEvents();
       BJ.S.ckState = null; $('ckBody').replaceChildren(); renderChecklist();
     }
     loadChecklist(version);
-    if (!session) return;
-    const start = BJ.S.events.length;
-    const r = await BJ.api('/api/events?limit=400', undefined, 'GET');
-    if (!r.ok || version !== revision || r.session !== session.id) return;
-    // Live events may have been delivered while the history was in flight.
-    const incoming = BJ.S.events.slice(start);
-    resetEvents();
-    for (const e of r.events.concat(incoming)) addEvent(e, false);
+    incoming = null;
+    if (session) loadEvents(session);
   });
+  async function loadEvents(session) {
+    const pending = [];
+    incoming = pending;
+    const r = await BJ.api('/api/events?limit=400', undefined, 'GET');
+    if (pending !== incoming) return;
+    incoming = null;
+    if (r.ok && r.session === session.id && r.timeline?.started_ts === session.started_ts) {
+      resetEvents();
+      for (const e of r.events) addEvent(e, false);
+      lastSeq = r.timeline.last_seq;
+      timelineRevision = r.timeline.revision;
+      BJ.S.session.counts = r.counts;
+      showUndo(r.timeline.undo);
+    } else if (!r.ok) BJ.toast(r.message, true);
+    // Deduplicate events and edits received while loading the history.
+    for (const d of pending) receive(d);
+  }
 })();

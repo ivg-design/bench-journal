@@ -38,7 +38,7 @@
     if (switched) checkGh();
     renderStatus(d);
     $('syProj').innerHTML = '<option value="">— no project —</option>' + (d.projects || []).map((x) => `<option value="${BJ.esc(x.slug)}" ${p && p.slug === x.slug ? 'selected' : ''}>${BJ.esc(x.name)}</option>`).join('');
-    $('syFolder').textContent = p ? p.folder : 'Sessions go to the sessions folder root. Create a project to group sessions in a git repo.';
+    $('syFolder').textContent = p ? `${p.layout === 'shared' ? 'Shared repository' : 'Separate repository'} · ${p.branch || 'main'} · ${p.folder}` : 'Sessions are saved in the sessions folder. Create a project to group them in Git.';
     $('syPause').textContent = p && p.sync.paused ? 'Resume' : 'Pause';
     const inc = (p && p.sync.include) || {};
     $('syInc').innerHTML = Object.entries(CATS).map(([k, l]) => `<label class="toggle"><input type="checkbox" data-inc="${k}" ${inc[k] ? 'checked' : ''} ${p ? '' : 'disabled'}><span>${l}</span></label>`).join('');
@@ -69,10 +69,21 @@
     } else { render(r); if (okMsg) BJ.toast(okMsg); }
     return r;
   };
+  function describeLayout() {
+    const name = $('syNewName').value.trim();
+    const slug = (name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').toLowerCase() || (name && 'project'))
+      .slice(0, 60).replace(/\.{2,}/g, '.').replace(/\.$/, '').replace(/\.lock$/, '-lock');
+    $('syLayoutHint').textContent = $('syLayout').value === 'shared'
+      ? `Local branch projects/${slug || 'project-name'}. Link the same GitHub repository for each project you want to publish.`
+      : 'Local repository with its own main branch. GitHub sync is optional.';
+  }
+  $('syLayout').onchange = $('syNewName').oninput = describeLayout;
+  describeLayout();
   $('syCreate').onclick = async () => {
     const n = $('syNewName').value.trim(); if (!n) return $('syNewName').focus();
-    const r = await act('/api/project/create', { name: n }, `Project "${n}" created`);
+    const r = await act('/api/project/create', { name: n, layout: $('syLayout').value }, `Project "${n}" created`);
     if (r.ok && $('syNewName').value.trim() === n) $('syNewName').value = '';
+    describeLayout();
   };
   $('syProj').onchange = () => act('/api/project/use', { slug: $('syProj').value || null });
   $('syNow').onclick = async () => {

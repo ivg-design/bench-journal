@@ -101,7 +101,7 @@ class ChartBox {
       legend: { show: true, live: true }, scales, axes,
       cursor: { drag: { x: true, y: true, uni: 12, setScale: false } },
       series: [{ value: (u, v) => v == null ? '' : (this.time ? new Date(v * 1000).toLocaleTimeString([], { hour12: false }) : tfmtScope(v)) },
-        ...this.o.series.map((s) => ({ label: s.label, stroke: s.stroke, width: 1.4, scale: s.scale, points: { show: false }, value: (u, v) => v == null ? '—' : BJ.sig(v, 4) }))],
+        ...this.o.series.map((s) => ({ label: s.label, stroke: s.stroke, width: 1.4, scale: s.scale, points: s.points || { show: false }, value: (u, v) => v == null ? '—' : BJ.sig(v, 4) }))],
       hooks: { setSelect: [(u) => self.onSelect(u)], draw: [(u) => { self.drawMarks(u); self.drawCursors(u); }] },
     }, [[], ...this.o.series.map(() => [])], this.plotEl);
     const lg = this.u.root.querySelector('.u-legend'); if (lg) this.tb.insertBefore(lg, this.tb.querySelector('.grow'));
@@ -163,13 +163,16 @@ class ChartBox {
       else {
         let rows = this.o.source();
         if (this.windowKey === 'session' && this.sessionRows) {
-          // Keep new rows when they age out of the 15-minute live ring.
+          // Keep new rows when they age out of the live ring. CSV timestamps
+          // are truncated to milliseconds, live sample times can be finer.
           const last = this.sessionRows.at(-1)?.[0] ?? BJ.S.session?.started_ts ?? 0;
-          if (!src) for (const row of rows) if (row[0] > last) this.sessionRows.push(row);
+          const lastMs = Math.floor(last * 1000);
+          if (!src) for (const row of rows) if (Math.floor(row[0] * 1000) > lastMs) this.sessionRows.push(row);
           // Match the history endpoint's bounded display resolution for long sessions.
           if (this.sessionRows.length > 8000) this.sessionRows = this.sessionRows.filter((_, i) => i % 2 === 0 || i === this.sessionRows.length - 1);
           rows = this.sessionRows;
         }
+        if (this.o.prepareRows) rows = this.o.prepareRows(rows, this);
         const data = [rows.map((r) => r[0]), ...this.o.series.map((s, k) => rows.map((r) => r[s.col ?? k + 1]))];
         this.u.setData(data, false);
         if (this.hold) this._held = data;
@@ -182,6 +185,7 @@ class ChartBox {
     }
     const [x0, x1] = this.xRange || this.defaultX() || [0, 1];
     this.u.setScale('x', { min: x0, max: x1 });
+    if (this.o.drawTrace && !src) this.o.drawTrace(this, x0, x1);
     this.renderDelta(); this.renderStrips();
   }
   redraw() { if (this.u) { this.u.redraw(false, false); this.renderDelta(); this.renderStrips(); } }

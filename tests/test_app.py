@@ -149,6 +149,84 @@ async def test_session_project_history_and_files(api):
     assert b.sync.dirty
 
 
+async def test_manual_timeline_removal_and_undo(api):
+    c, b = api
+    await post(c, "project/create", name="edits")
+    s = (await post(c, "session/start", name="journal"))["session"]
+    target = {"session_id": s["id"], "started_ts": s["started_ts"]}
+    path = Path(s["folder"]) / "events.jsonl"
+
+    async def manual(kind, text):
+        r = await c.post("/api/" + kind, headers={**H, "X-Bench-UI": "1"}, json={"text": text})
+        return (await r.json())["event"]
+
+    note = await manual("note", "wrong Ω value")
+    marker = await manual("marker", "mistaken marker")
+    original = path.read_bytes()
+    result = await post(c, "events/remove", seq=marker["seq"], **target)
+    assert result["timeline"]["undo"] == {"seq": marker["seq"], "type": "marker"}
+    assert result["counts"]["events"] == 2
+    assert (await manual("note", "keep this"))["seq"] == marker["seq"] + 1
+    await post(c, "events/remove", seq=note["seq"], **target)
+    assert "wrong" not in b.sync.message(b.sync.active()) and "mistaken" not in b.sync.message(b.sync.active())
+    assert "wrong" not in path.read_text() and "mistaken" not in path.read_text()
+    history = await (await c.get("/api/events?limit=2", headers=H)).json()
+    assert [e["seq"] for e in history["events"]] == [1, 4]
+    assert history["counts"]["notes"] == 1 and history["timeline"]["undo"]["seq"] == note["seq"]
+    await post(c, "events/restore", 409, seq=marker["seq"], **target)
+    assert (await post(c, "events/restore", seq=note["seq"], **target))["restored"] == note
+    assert (await post(c, "events/restore", seq=marker["seq"], **target))["restored"] == marker
+    assert path.read_bytes().startswith(original)
+    assert b.session.counts["events"] == 4 and b.session.counts["notes"] == 2
+    await post(c, "events/remove", seq=note["seq"], **target)
+    await post(c, "events/remove", seq=marker["seq"], **target)
+    await post(c, "session/stop")
+    await post(c, "events/restore", 409, seq=marker["seq"], **target)
+    saved = await (await c.get("/api/events?id=" + s["id"], headers=H)).json()
+    assert [e["seq"] for e in saved["events"]] == [1, 4, 5]
+    export = await post(c, "session/export", id=s["id"])
+    for key in ("md", "html"):
+        doc = Path(export[key]).read_text()
+        assert "keep this" in doc and "wrong" not in doc and "mistaken" not in doc
+
+
+async def test_timeline_protects_automatic_history_and_stale_sessions(api):
+    c, b = api
+    agent = (await post(c, "note", text="external", author="other"))["event"]
+    s = b.session
+    target = {"session_id": s.id, "started_ts": s.started}
+    device = b.event("dps_set", "ui", data={"v": 5})
+    chart = b.event("chart_marker", "ui", text="D1")
+    note = b.event("note", "ui", text="editable")
+    path = Path(s.folder) / "events.jsonl"
+    original = path.read_bytes()
+    for seq in [1, 2, agent["seq"], device["seq"], chart["seq"]]:
+        await post(c, "events/remove", 409, seq=seq, **target)
+    for seq in (True, 0, 1.5, "3", 100):
+        await post(c, "events/remove", 400, seq=seq, **target)
+    await post(c, "events/remove", 409, session_id=s.id, started_ts=0, seq=note["seq"])
+    await post(c, "events/remove", 409, session_id="other", started_ts=s.started, seq=note["seq"])
+    assert path.read_bytes() == original
+
+
+async def test_timeline_failure_keeps_append_stream(api, monkeypatch):
+    c, b = api
+    await post(c, "session/start", name="errors")
+    s = b.session
+    note = b.event("note", "ui", text="preserve me")
+    path = Path(s.folder) / "events.jsonl"
+    original = path.read_bytes()
+    with monkeypatch.context() as m:
+        def fail(*args):
+            raise OSError("cannot replace")
+        m.setattr(session.os, "replace", fail)
+        await post(c, "events/remove", 500, session_id=s.id, started_ts=s.started, seq=note["seq"])
+    assert s.timeline_state()["undo"] is None and s.counts["notes"] == 1
+    assert path.read_bytes() == original and not list(path.parent.glob("*.tmp"))
+    assert b.event("marker", "ui", text="after failure")["seq"] == 3
+    assert "after failure" in path.read_text()
+
+
 async def test_checklist_edits_are_atomic(api):
     c, b = api
     await post(c, "session/start", name="checklist")
@@ -281,3 +359,61 @@ async def test_instrument_checklist_is_session_local_and_read_only(api, tmp_path
     assert bench.checklist.defn is original
     bench.dps.backend.call.assert_not_called()
     bench.o2.backend.call.assert_not_called()
+
+
+async def test_meter_short_touch_and_resume(api, monkeypatch):
+    """Three serial lines in one event-loop turn, including the brief contact."""
+    from drivers.o2c23t import O2C23TDirect
+    c, b = api
+    session_info = (await post(c, "session/start", name="Contact test", checklist="instruments"))["session"]
+    sid = session_info["id"]
+    await post(c, "session/resume", 409, id=sid)
+    await post(c, "checklist/step", step="M1", note="Continuity")
+    b.state["o2"] = {"connected": True, "status": {"port": "mock"}}
+    driver = O2C23TDirect(on_event=lambda ev: b.driver_event("o2", ev))
+    driver._bind_loop()
+    driver._port = "mock"
+    received = []
+    monkeypatch.setattr(b, "broadcast", lambda msg: received.append(msg))
+    for line in ["$DMM,DIODE,OPEN,V,OK", "$DMM,DIODE,0.0,OHM,OK", "$DMM,DIODE,OPEN,V,OK"]:
+        driver._on_line(line)
+    await asyncio.sleep(0)
+    rows = [m["o2"]["status"]["dmm"] for m in received if m["type"] == "o2"]
+    assert [(r["value"], r["unit"], r["overload"]) for r in rows] == [
+        (None, "V", True), (0.0, "Ω", False), (None, "V", True)]
+    assert len(b.hist_dmm) == 3
+    assert b.session.counts["dmm_rows"] == 3
+    driver._on_line("$DMM,DIODE,1,OHM,OK")
+    driver._reset_telemetry()
+    await asyncio.sleep(0)
+    assert len(b.hist_dmm) == 3
+    await post(c, "chart/marker", chart="dmm", t=b.hist_dmm[1][0], label="touch")
+    await post(c, "session/stop")
+    await post(c, "session/resume", 409, id="../outside")
+    b.hist_dmm.clear()
+    resumed = (await post(c, "session/resume", id=sid))["session"]
+    assert resumed["running"] and resumed["counts"]["dmm_rows"] == 3
+    assert b.checklist.step("M1")["note"] == "Continuity"
+    assert b.markers[0]["values"]["unit"] == "Ω" and b.markers[0]["values"]["value"] == 0
+    assert [r[1:] for r in b.hist_dmm] == [[None, "V", "DIODE", True, "OK"],
+                                        [0, "Ω", "DIODE", False, "OK"], [None, "V", "DIODE", True, "OK"]]
+    assert not b.o2_control
+    assert (await post(c, "note", text="Continue"))["event"]["seq"] == resumed["counts"]["events"] + 1
+    await post(c, "session/stop")
+    folder = Path(resumed["folder"])
+    (folder / "untrusted").symlink_to(folder / "dmm.csv")
+    await post(c, "session/resume", 409, id=sid)
+    assert not b.session
+
+
+async def test_project_layout_selection(api, monkeypatch):
+    c, b = api
+    monkeypatch.setattr(b.sync, "root", app.SESSIONS_DIR)
+    monkeypatch.setattr(app.syncmod, "token_get", lambda: None)
+    await post(c, "project/create", 400, name="Invalid", layout="garbage")
+    result = await post(c, "project/create", name="Scope test", layout="shared")
+    assert result["project"]["branch"] == "projects/scope-test"
+    assert result["project"]["layout"] == "shared"
+    result = await post(c, "project/create", name="Separate test")
+    assert result["project"]["branch"] == "main"
+    assert result["project"]["layout"] == "separate"

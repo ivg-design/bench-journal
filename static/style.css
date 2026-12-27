@@ -249,6 +249,17 @@ body.mode-focus .dmm-val b { font-size: clamp(40px, 5vw, 84px) }
 .dmm-val i { font-style: normal; font-size: 18px; color: var(--mut); margin-left: 6px }
 .dmm-meta { display: flex; flex-direction: column; align-items: flex-end; font: 11px var(--f-num); color: var(--mut); gap: 1px }
 .dmm-meta .flag { color: var(--accent) }
+#continuity { flex: none; background: #101419; border-block: 1px solid var(--line); padding-block: 4px }
+#continuity div { display: flex; align-items: center; gap: 3px 9px; flex-wrap: wrap; padding-inline: 7px; font-size: 12px }
+#continuity strong, #continuity span { white-space: nowrap }
+#continuity strong { color: #b4c8dd; background: #1c2834; border-radius: 4px; padding: 1px 6px }
+#continuity strong.closed { color: var(--c-dmm); background: #183428 }
+#continuity span { margin-left: auto; color: var(--tx); font: 11px var(--f-num) }
+#continuity canvas { display: block; height: 46px; width: 100% }
+.dmmblk:has(#continuity:not([hidden])) { flex: 1.65 }
+body.mode-all #continuity canvas { height: 33px }
+body.mode-all #continuity div { font-size: 11px; gap: 5px }
+body.mode-all #continuity span { font-size: 10px }
 .scope-head { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap }
 .sc-info { font: 11px var(--f-num); color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
 .sc-quick { display: inline-flex; align-items: center; gap: 3px } .sc-quick b { font: 500 11px var(--f-num); min-width: 40px; text-align: center }
@@ -341,6 +352,9 @@ body.mode-all .camtools select { max-width: 120px } body.mode-all .tools button 
 .syncchip.synced { color: var(--ok); border-color: #2b5a3e } .syncchip.pending { color: #ffd08a; border-color: #6b4a1a }
 .syncchip.offline, .syncchip.paused { color: #b5bcc7 } .syncchip.error, .syncchip.diverged { color: #ff8d8f; border-color: #7a3236; background: #2c1517 }
 .sy-sec { border-top: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px }
+#syProj, #syLayout { width: 100%; min-width: 0 }
+#syNewName { flex: 1; min-width: 0 }
+#syFolder, #syLayoutHint { overflow-wrap: anywhere }
 .sy-sec h3 { margin: 0; font-size: 10.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--dim) } .sy-sec h3 small { text-transform: none; letter-spacing: 0; font-weight: 400 }
 .sy-status { font: 12px var(--f-num); color: var(--tx); word-break: break-word } .sy-status .err { color: #ff8d8f }
 .sy-inc { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 10px; font-size: 12px }
@@ -527,7 +541,16 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   .scope-main .chartbox { min-height: 210px }
   .scopeblk { min-height: 440px }
   body.mode-all #stage #pO2, body.mode-focus .o2-body .main { min-height: 850px }
+  body.mode-focus .o2-body .main:has(#continuity:not([hidden])) { min-height: 1060px }
+  body.mode-all #stage #pO2:has(#continuity:not([hidden])) { min-height: 980px }
   .meas-compact, .sc-quick, .tools, .caltabs { overflow-x: auto; max-width: 100% }
   .tools button, .caltabs button { flex: none }
 }
 @media (prefers-reduced-motion: reduce) { .calpanel { transition: none } }
+
+/* Journal timeline */
+.timeline li.editable { grid-template-columns: 58px auto minmax(0, 1fr) auto }
+.timeline .remove-entry { align-self: start; color: var(--mut); font-size: 11px; padding: 2px 6px }
+.timeline .remove-entry:hover:not(:disabled) { border-color: var(--danger); color: #ff9c91 }
+#tlRemoval { position: sticky; top: 0; margin-top: 8px; padding: 5px 8px; border-radius: 6px; background: var(--panel-3); font-size: 12px }
+#tlUndo { color: var(--accent) }

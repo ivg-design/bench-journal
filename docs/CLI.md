@@ -152,13 +152,17 @@ Sources: `scope`, `microscope`, `dps`, `dmm`. A pip is `SRC[:CORNER[:WIDTH%[:opN
 its opacity in percent.
 The composite renders in an open Bench Journal window; with none open, snapshot/record are refused.
 
-## project / sync — a git repository per project
+## project / sync
 ```
-benchctl project create NAME | list | use SLUG|none | info
+benchctl project create NAME [--layout separate|shared]
+benchctl project create "Meter checks" --layout shared
+benchctl project list | use SLUG|none | info
 benchctl sync status | now | pause | resume
 benchctl sync config [--interval 60] [--include images,scope] [--exclude csv] [--videos on|off]
 ```
-Sessions of the active project live in its folder, which is a local git repository. Commits are automatic (debounced,
+The default layout gives the project its own repository on `main`. The shared example creates a worktree on
+`projects/meter-checks`. Link the same GitHub repository separately for each shared project you want to publish.
+Sessions live in the active project folder. Commits are automatic (debounced,
 immediate on session stop, snapshots and checklist verdicts); pushing needs a GitHub remote, which is set up in the
 app's **Project & sync** tab. **Credentials can't be set or shown from the CLI**; `sync config` refuses them.
 
@@ -166,6 +170,7 @@ app's **Project & sync** tab. **Credentials can't be set or shown from the CLI**
 ```
 benchctl note "ripple fine at 5.10 V"
 benchctl session instruments [NAME]            # one-session instrument checklist, no device writes
+benchctl session resume ID                    # stopped session in the active project
 benchctl session start bring-up 1 | stop | export [ID] | list | events [--limit 40]
 benchctl checklist show
 benchctl checklist reading A2 vin_gnd --value 4700 [--unit Ω]

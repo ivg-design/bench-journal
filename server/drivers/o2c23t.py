@@ -49,6 +49,8 @@ USB_PID = 0x5720
 USB_ID = "2E3C:5720"
 BAUD = 115200
 WRITE_GAP_S = 0.03
+STATUS_PROBE_TIMEOUT_S = 0.1
+STATUS_RETRY_S = 15.0
 APP_NAME = "Bench Journal direct"
 
 # KEY:<name> values the Open2C23T client sends: its 14 remote keys (index.html data-key) and the long presses
@@ -234,7 +236,7 @@ def parse_dmm(parts, now):
     return {"function": parts[1].upper(), "raw": raw, "value": num,
             "overload": bool(re.match(r"^-?(OPEN|O\.L|0\.L)$", raw, re.I)),
             "unit": _UNITS.get(str(parts[3]).upper(), parts[3]), "unit_raw": parts[3], "status": parts[4],
-            "at": _iso(now), "_at": now}
+            "at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"), "_at": now}
 
 
 def _iso(t):
@@ -714,7 +716,7 @@ class O2C23TDirect:
     # ---- telemetry
     def _reset_telemetry(self):
         self.t = {"ver": None, "upd": None, "mode": None, "modeAt": 0, "lastDataMode": None, "dataAt": 0,
-                  "dmm": None, "dmmState": None, "scope": None, "scopeState": None,
+                  "dmm": None, "dmmState": None, "scope": None, "scopeState": None, "stateRetryAt": {},
                   "wave": {1: None, 2: None}, "waveAt": 0, "frame": None, "pending": None,
                   "gen": None, "genMod": None, "duty": None, "freq": None, "shot": None}
 
@@ -732,6 +734,7 @@ class O2C23TDirect:
                 if m != t["mode"]:
                     ev = {"type": "mode", "value": m}
                     t["pending"] = None
+                    t["stateRetryAt"].clear()
                     if m == "SCOPE":
                         t["frame"] = None
                         t["scopeState"] = None
@@ -773,6 +776,11 @@ class O2C23TDirect:
             elif line.startswith("$DMM,") and len(parts) >= 5:
                 t["lastDataMode"], t["dataAt"] = "DMM", now
                 t["dmm"] = parse_dmm(parts, now)
+                # A touch and release can share one serial read. Keep each
+                # frame, not a reference to the latest value in the cache.
+                if t["mode"] in (None, "DMM"):
+                    ev = {"type": "dmm", "port": self._port, "at": now,
+                          "reading": public_dmm(t["dmm"]), "state": t["dmmState"]}
             elif line.startswith("$SCOPE,"):
                 t["pending"] = None
                 if (len(parts) < 11 or not parse_timebase_ns(parts[1]) or any(x not in ("0", "1") for x in parts[8:11])
@@ -804,7 +812,7 @@ class O2C23TDirect:
                                   "tb": s["timebase"], "v1": s["ch1_vdiv"], "v2": s["ch2_vdiv"],
                                   "ch1En": s["ch1_enabled"], "ch2En": s["ch2_enabled"],
                                   "wave1": w[1], "wave2": w[2]}
-        self._call_loop(self._dispatch, line, ev)
+        self._call_loop(self._dispatch, line, ev, t, now)
 
     def _call_loop(self, fn, *args):
         loop = self._loop
@@ -815,9 +823,15 @@ class O2C23TDirect:
         except RuntimeError:
             pass
 
-    def _dispatch(self, line, ev):
+    def _dispatch(self, line, ev, telemetry, received):
+        if telemetry is not self.t:
+            return
         for w in list(self._waiters):
-            fut, match = w
+            fut, match, registered = w
+            # The reader can already have received a reply that's still
+            # queued when a new command registers its waiter.
+            if received < registered:
+                continue
             if fut.done():
                 self._waiters.discard(w)
                 continue
@@ -845,7 +859,7 @@ class O2C23TDirect:
     def _wait_for(self, match, timeout):
         """Register before sending; await the result: the line or None."""
         fut = self._loop.create_future()
-        w = (fut, match)
+        w = (fut, match, time.time())
         self._waiters.add(w)
 
         async def waiter():
@@ -885,8 +899,12 @@ class O2C23TDirect:
     def _current_mode(self):
         return self.t["mode"] or self.t["lastDataMode"]
 
-    async def _query_state(self, q, prefix):
-        w = self._wait_for(lambda l: l.startswith(prefix), 2.0)
+    async def _query_state(self, q, prefix, timeout=2.0):
+        if q in ("DMM:?", "SCOPE:STATE?"):
+            # Explicit queries always run, but a missing reply should not trigger
+            # another automatic request on the very next status poll.
+            self.t["stateRetryAt"][q] = time.monotonic() + STATUS_RETRY_S
+        w = self._wait_for(lambda l: l.startswith(prefix), timeout)
         try:
             await self._send(q)
             return await w
@@ -905,15 +923,17 @@ class O2C23TDirect:
 
         if cmd == "status":
             self._require_connected()
-            # The streams carry no trigger/coupling or hold/relative settings.
-            # Read the initial state once before presenting the controls.
+            # Some firmware streams data but omits the optional state replies.
+            # Leave those settings unknown. The reader still accepts late replies.
             mode = self._current_mode()
             if not self._queue.locked() and mode in ("DMM", "SCOPE"):
                 async with self._queue:
-                    if mode == "SCOPE" and t["scopeState"] is None:
-                        await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
-                    elif mode == "DMM" and t["dmmState"] is None:
-                        await self._query_state("DMM:?", "$DMMSTATE,")
+                    if mode == "SCOPE":
+                        key, q, prefix = "scopeState", "SCOPE:STATE?", "$SCOPESTATE,"
+                    else:
+                        key, q, prefix = "dmmState", "DMM:?", "$DMMSTATE,"
+                    if t[key] is None and time.monotonic() >= t["stateRetryAt"].get(q, 0):
+                        await self._query_state(q, prefix, timeout=STATUS_PROBE_TIMEOUT_S)
                 self._require_connected()
             with self._tlock:
                 return {
@@ -1033,17 +1053,31 @@ class O2C23TDirect:
             if f not in DMM_FUNCS:
                 raise Refusal("range", f"func must be one of {' '.join(DMM_FUNCS)}")
 
+            def confirms(reported, status):
+                # HW4.0 OpenScope 2026.12.10 reports combined continuity/diode as
+                # DIODE. Wait past the empty HOLD frame for the mode read-back.
+                if f == "CONT" and reported == "DIODE":
+                    return status.upper() == "OK"
+                return f in ("AUTO", "LIVE") or reported == f
+
             def match(l):
                 if not l.startswith("$DMM,"):
                     return False
                 p = l.split(",")
-                return f in ("AUTO", "LIVE") or (len(p) > 1 and p[1].strip().upper() == f)
+                return len(p) >= 5 and confirms(p[1].strip().upper(), p[4].strip())
+
             w = self._wait_for(match, 3.0)
             await self._send(f"MODE:{f}")
             if not await w:
                 raise Refusal("no_confirm", f"no $DMM frame in {f} within 3 s")
             await self._query_state("DMM:?", "$DMMSTATE,")
-            return {"func": f, "reading": public_dmm(self.t["dmm"])}
+            frame = self.t["dmm"]
+            if not frame or not confirms(frame["function"], frame["status"]):
+                raise Refusal("no_confirm", f"latest $DMM frame does not confirm {f}")
+            reading = public_dmm(frame)
+            if f == "CONT" and reading["function"] == "DIODE":
+                return {"func": "DIODE", "requested_func": f, "reading": reading}
+            return {"func": f, "reading": reading}
         if what in ("hold", "rel"):
             v = req.get("value")
             v = "" if v is None else (("1" if v else "0") if isinstance(v, bool) else str(v).lower())

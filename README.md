@@ -22,7 +22,7 @@ scripts can work alongside you through a local API and a CLI.
   angles and areas in mm with an uncertainty. If the camera or resolution changes, sizes fall back to pixels with a
   warning. Recheck the calibration after changing optics or swapping identical cameras.
 - **Sessions you can share.** Each session is a folder with CSV logs, images, captures and video, plus a Markdown/HTML
-  report. Projects can sync to a private GitHub repository.
+  report. Sync each project to its own GitHub repository or give it a named branch in a shared repository.
 - **Agents as lab partners.** An agent can read the instruments, grab a microscope frame, point at a solder joint
   with a blinking arrow, put markers on a chart and write notes. Every action carries its name.
 
@@ -78,7 +78,7 @@ microscope.
 ## Use
 1. Plug in the instruments and press **Connect** on each panel. Ports are found by USB ID; a port another program
    holds is never taken.
-2. **Start session**, then work. Readings are logged at about 2 Hz. Snapshots, captures, markers, measurements
+2. **Start session**, then work. The direct meter driver logs each received reading. DPS readings are logged at about 2 Hz. Snapshots, captures, markers, measurements
    and notes go into the timeline (`J`).
 3. **Export** writes a report next to your sessions.
 

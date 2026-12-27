@@ -517,7 +517,8 @@ def _history_rows(bench, chart, t0, t1):
         for h in hist:
             if t0 <= h[0] <= t1:
                 rows.append((h[0], {"vout": h[1], "iout": h[2], "pout": h[3]} if chart == "dps"
-                             else {"value": h[1], "unit": h[2], "function": h[3]}))
+                             else {"value": h[1], "unit": h[2], "function": h[3],
+                                   "overload": h[4] if len(h) > 4 else None, "status": h[5] if len(h) > 5 else None}))
     return rows
 
 
@@ -535,7 +536,8 @@ async def api_history(request):
     if chart == "dps":
         out = [[ts, _f(r.get("vout")), _f(r.get("iout")), _f(r.get("pout"))] for ts, r in rows[::step]]
     else:
-        out = [[ts, _f(r.get("value")), r.get("unit"), r.get("function")] for ts, r in rows[::step]]
+        out = [[ts, _f(r.get("value")), r.get("unit"), r.get("function"),
+                r.get("overload") in (True, "True"), r.get("status")] for ts, r in rows[::step]]
     return web.json_response({"ok": True, "chart": chart, "rows": out})
 
 
@@ -1421,6 +1423,9 @@ async def api_project(request):
     b = await body(request) if request.method == "POST" else {}
     if action == "create" and not isinstance(b.get("use", True), bool):
         return jerr(400, "bad_project", "use must be true or false")
+    layout = b.get("layout", "separate")
+    if action == "create" and layout not in ("separate", "shared"):
+        return jerr(400, "bad_project", "choose a separate repository or a shared project branch")
     switching = action == "use" or (action == "create" and b.get("use", True))
     if switching:
         if bench.session:
@@ -1430,7 +1435,7 @@ async def api_project(request):
             return jerr(409, "project_busy", "cannot switch with a running session or uncommitted changes")
     try:
         if action == "create":
-            meta = bench.sync.create(b.get("name") or "")
+            meta = bench.sync.create(b.get("name") or "", layout=layout)
             if b.get("use", True):
                 bench.sync.use(meta["slug"])
         elif action == "use":
@@ -1534,7 +1539,7 @@ async def api_sync(request):
             st0, me = await loop.run_in_executor(None, bench.sync.gh_api, "GET", "/user", tok)
             path = "/user/repos" if st0 == 200 and (me.get("login") or "").lower() == owner.lower() else f"/orgs/{owner}/repos"
             st, res = await loop.run_in_executor(None, bench.sync.gh_api, "POST", path, tok, {"name": name, "private": private, "auto_init": False,
-                                                                                         "description": f"Bench Journal project: {p.name}"})
+                                                                                         "description": "Bench Journal projects" if p.meta.get("layout") == "shared" else f"Bench Journal project: {p.name}"})
             if st not in (200, 201):
                 return jerr(409, "github", S.scrub(res.get("message") or f"HTTP {st}", extra=[tok]))
         else:

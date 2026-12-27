@@ -1,6 +1,10 @@
 # User guide
 
 ## Connecting the instruments
+On each main-window launch, the status button beside the server dot shows **Idle** or a count such as
+**1 linked**. Open it for instrument links, reading age and available output and meter status. The check
+uses the server's current data. It sends no device commands and leaves the physical checklist untouched.
+
 Each instrument panel has a link bar. **Connect** finds the instrument by its USB ID (DPS-150 `2E3C:5740`, 2C23T
 `2E3C:5720`) and opens its port. If another program holds the port, the panel says so and waits; close that program
 and press **Retry**. **⏏ Release** frees the port for another program. **Auto-connect** (off by default) connects
@@ -30,7 +34,12 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
 ## 2C23T (OpenScope firmware)
 **Control** must be switched on first; it is off every time the server starts.
 - **DMM:** a function grid (DCV, ACV, Ω, continuity, diode, capacitance, DCA, ACA, DCmA, ACmA, °C, °F, Auto), plus
-  Hold, Rel and min/avg/max.
+  Hold, Rel and min/avg/max. Some firmware sends changes only. **Last received** marks an older reading.
+  **HOLD/REL unknown** means the meter has not confirmed those switches over USB.
+- **Continuity:** the strip above the DMM plot records open and closed transitions even when the combined
+  diode and continuity mode switches units. The app labels a valid overload as Open and a valid reading
+  from 0 up to, but excluding, 50 Ω as Closed. A voltage alone cannot establish contact.
+  The numeric plot uses the latest unit. Use the session window to review earlier taps in the same mode.
 - **Scope:**
   - **Acquisition:** CH1/CH2 with Run, Stop, Single and Auto; timebase, V/div per channel, AC/DC coupling, channel
     enable.
@@ -109,12 +118,18 @@ here too.
 ## Sessions and reports
 **Start session** creates `~/Bench Sessions/YYYY-MM-DD_HHMM_<name>/` containing:
 - `session.json` and `events.jsonl` (the timeline);
-- `dps.csv` and `dmm.csv` (about 2 Hz);
+- `dps.csv` (about 2 Hz) and `dmm.csv` (each received direct meter reading);
 - `markers.json` and `checklist.json`;
 - folders `images/`, `scope/`, `charts/` and `video/`.
 
 Stop video recording and let scope captures finish before stopping the session. Stop the current session
 before starting another or changing projects. Inside a project, sessions and reports live under its folder.
+Use `benchctl session resume ID` to continue a stopped journal in the current project.
+
+While a session is running, open **Journal → Timeline** and select **Remove** next to a note or marker
+you added there. **Undo** restores it at its original time. You can undo up to 100 removals, newest first,
+until the session ends. Device activity, automatic notes and agent entries stay in the journal.
+Export again to update an existing report. Earlier Git commits keep their original contents.
 
 Anything saved with no session running starts one named `quick`. **Export** writes `report.md` and `report.html`
 (plots, images, the timeline with overlays, markers and measurements, and the checklist) into the report folder
@@ -146,8 +161,17 @@ The bundled example is `checklist/example-first-power-up.json`. For your own:
    set `"checklist": "/path/to/file.json"` in config.json.
 
 ## Projects and GitHub sync
-A project is a folder of sessions with its own git repository. Create and switch projects in **Project & sync** in
-the Journal drawer.
+Open **Journal → Project & sync → New project**, enter a name and choose the storage layout before clicking **Create**.
+
+- **Separate repository per project** is the default. Each folder has its own Git repository on `main`.
+- **Shared repository · branch per project** gives each project a separate folder and an independent
+  branch. For example, “Meter checks” uses `projects/meter-checks`. Git must support `worktree add --orphan`.
+  Create a private GitHub repository for the first project or link an existing one. For each additional
+  shared project, link that same repository to publish its branch. Other projects stay local until linked.
+  Everyone with read access to the repository can see its published branches.
+
+Stop the current session before switching projects. The drawer shows the active folder and branch.
+
 - **Commits:** automatic, after a short debounce, and immediately on session stop, snapshots and checklist verdicts.
 - **Sync to GitHub:** you need a credential, and there are two ways:
   - Use the GitHub CLI's login (`gh auth login`).
