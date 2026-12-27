@@ -69,11 +69,15 @@ try {
   check('native selection is disabled only on the preview', await ev(() =>
     getComputedStyle($('compCanvas')).userSelect === 'none' &&
     getComputedStyle($('compLabel')).userSelect !== 'none'));
+  await page.$eval('#compLabel', el => { el.focus(); el.select(); });
+  await page.keyboard.type('DPS drag');
   const fr = await ev(() => { const f = document.querySelector('.pipframe[data-src=dps]').getBoundingClientRect(); const s = document.getElementById('compFrame').getBoundingClientRect(); return { f: [f.x, f.y, f.width, f.height], s: [s.x, s.y, s.width, s.height] }; });
   await page.mouse.move(fr.f[0] + fr.f[2] / 2, fr.f[1] + fr.f[3] / 2); await page.mouse.down();
+  check('starting a drag releases label focus', await ev(() => document.activeElement !== $('compLabel')));
   await page.mouse.move(fr.s[0] + fr.f[2] / 2 + 10, fr.s[1] + fr.f[3] / 2 + 40, { steps: 12 }); await page.mouse.up(); await sleep(900);
   check('moving the tile does not select the preview', await noSelection());
   let lay = (await api('/api/view/layout', null, 'GET')).current;
+  check('the drag saves the typed label', lay.label === 'DPS drag');
   check('dragging the DPS tile to the top-left snaps it to "tl"', lay.pips.find((p) => p.src === 'dps').corner === 'tl', JSON.stringify(lay.pips.find((p) => p.src === 'dps')));
   const grip = await page.$eval('.pipframe[data-src=dps] .rz', el => {
     const r = el.getBoundingClientRect();
@@ -85,19 +89,39 @@ try {
   await page.mouse.up(); await sleep(500);
   check('resize widened the tile', await page.$eval('.pipframe[data-src=dps]', el =>
     el.getBoundingClientRect().width) > fr.f[2] + 40);
-  const tile = await page.$eval('.pipframe[data-src=dps]', (e) => {
+  const tileCenter = () => page.$eval('.pipframe[data-src=dps]', (e) => {
     const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
   });
-  await page.mouse.move(...tile); await page.mouse.down();
-  await page.mouse.move(fr.s[0] + fr.s[2] / 2, fr.s[1] + fr.s[3] + 5, { steps: 6 });
+  await page.mouse.move(...await tileCenter()); await page.mouse.down();
+  await ev(() => { $('compStage').style.maxWidth = '50%'; });
+  // Selecting a tile can wrap the toolbar and shrink the frame even before
+  // ResizeObserver fits it to the narrower stage.
+  await page.waitForFunction(() => $('compFrame').clientWidth === $('compStage').clientWidth);
+  const edge = await ev(() => { const r = $('compFrame').getBoundingClientRect(); return [r.left + r.width / 2, r.bottom + 5]; });
+  const savedDrag = page.waitForResponse(r => r.url().endsWith('/api/view/layout') && r.request().method() === 'POST');
+  await page.mouse.move(...edge, { steps: 6 });
   await page.mouse.up();
+  const moved = (await (await savedDrag).json()).layout.pips.find(p => p.src === 'dps');
+  check('a stage resize preserves the drag and saves its new position', Math.abs(moved.x + moved.w / 2 - 0.5) < 0.01);
   check('dragging outside the canvas does not select the page', await noSelection());
   check('a free tile stays reachable at the bottom edge', await ev(() => {
     const r = document.querySelector('.pipframe[data-src=dps]').getBoundingClientRect();
     return Math.abs(r.bottom - $('compFrame').getBoundingClientRect().bottom) < 2;
   }));
+  await ev(() => { $('compStage').style.maxWidth = ''; });
   const lr = await api('/api/view/layout', { pips: lay.pips.map((p) => (p.src === 'dps' ? { ...p, opacity: 0.6 } : p)) });
   check('opacity 0.6 accepted', lr.ok && lr.layout.pips.find((p) => p.src === 'dps').opacity === 0.6);
+  await page.waitForFunction(() => $('compOp')?.value === '0.6' && $('compFrame').clientWidth > $('compStage').clientWidth / 2);
+  await page.mouse.move(...await tileCenter()); await page.mouse.down();
+  await api('/api/view/layout', { label: 'Newer layout', pips: [] });
+  await page.waitForFunction(() => $('compLabel').value === 'Newer layout');
+  let stalePosts = 0;
+  const countPosts = req => { if (req.url().endsWith('/api/view/layout') && req.method() === 'POST') stalePosts++; };
+  page.on('request', countPosts);
+  await page.mouse.move(...edge); await page.mouse.up();
+  await ev(() => new Promise(requestAnimationFrame));
+  page.off('request', countPosts);
+  check('releasing a superseded drag sends no stale layout', !stalePosts && await ev(() => !document.querySelector('.pipframe')));
   const bad = await api('/api/view/layout', { pips: [{ src: 'scope', corner: 'tr' }] });
   check('a PiP equal to the main view is refused', !bad.ok && bad.error === 'bad_layout', bad.message);
   await api('/api/view/preset/use', { name: 'Scope + microscope PiP + DPS' }); await sleep(1500);

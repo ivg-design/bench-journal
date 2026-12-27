@@ -204,6 +204,7 @@
 
   // ---------------- stage sizing + tile frames (drag / resize / snap)
   const stage = $('compStage'), frame = $('compFrame');
+  let dragging = false;
   function fitStage() {
     const r = stage.getBoundingClientRect(); if (!r.width) return;
     const s = Math.min(r.width / W, r.height / HH); const w = W * s, h = HH * s;
@@ -228,28 +229,42 @@
   stage.addEventListener('selectstart', e => e.preventDefault());
   stage.addEventListener('dragstart', e => e.preventDefault());
   frame.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !e.isPrimary) return;
+    if (e.button !== 0 || !e.isPrimary || dragging) return;
     e.preventDefault();
+    const f = e.target.closest('.pipframe');
+    dragging = !!f;
+    // preventDefault also suppresses blur. Commit edits with the drag, in one layout update.
+    $('compLabel').blur();
     const selection = window.getSelection();
     if (selection?.containsNode(frame, true)) selection.removeAllRanges();
-    const f = e.target.closest('.pipframe'); if (!f) { sel = null; renderFrames(); return; }
+    if (!f) { sel = null; renderFrames(); return; }
+    clearTimeout(pt);
+    const dragLayout = layout;
     const p = layout.pips.find((q) => q.src === f.dataset.src); sel = p.src; f.classList.add('sel');
-    const s = frame.clientWidth / W; const [x0, y0, w0] = pipRect(p); const sx = e.clientX, sy = e.clientY;
+    const [x0, y0, w0] = pipRect(p);
+    const start = frame.getBoundingClientRect();
+    const sx = (e.clientX - start.left) * W / start.width, sy = (e.clientY - start.top) * W / start.width;
     const resize = e.target.classList.contains('rz');
-    f.setPointerCapture(e.pointerId);
+    // fitStage rebuilds the tiles. Capture on their stable parent and use its current bounds.
+    frame.setPointerCapture(e.pointerId);
     const mv = (ev) => {
-      if (ev.pointerId !== e.pointerId) return;
-      const dx = (ev.clientX - sx) / s, dy = (ev.clientY - sy) / s;
+      if (ev.pointerId !== e.pointerId || layout !== dragLayout) return;
+      const r = frame.getBoundingClientRect(), s = r.width / W;
+      if (!s) return;
+      const dx = (ev.clientX - r.left) / s - sx, dy = (ev.clientY - r.top) / s - sy;
       if (resize) p.w = Math.max(0.1, Math.min(0.6, (w0 + dx) / W));
       else { delete p.corner; p.x = (x0 + dx) / W; p.y = (y0 + dy - HEAD) / (HH - HEAD); }
-      const [nx, ny, nw, nh] = pipRect(p);   // move this frame in place (re-creating it would drop the pointer capture)
+      const [nx, ny, nw, nh] = pipRect(p);
       if (p.x != null) { p.x = nx / W; p.y = (ny - HEAD) / (HH - HEAD); }
-      Object.assign(f.style, { left: nx * s + 'px', top: ny * s + 'px', width: nw * s + 'px', height: nh * s + 'px' });
+      const tile = frame.querySelector(`.pipframe[data-src="${p.src}"]`);
+      Object.assign(tile.style, { left: nx * s + 'px', top: ny * s + 'px', width: nw * s + 'px', height: nh * s + 'px' });
     };
     const up = (ev) => {
       if (ev.pointerId !== e.pointerId) return;
-      f.removeEventListener('lostpointercapture', up);
-      f.removeEventListener('pointermove', mv); f.removeEventListener('pointerup', up); f.removeEventListener('pointercancel', up);
+      dragging = false;
+      frame.removeEventListener('lostpointercapture', up);
+      frame.removeEventListener('pointermove', mv); frame.removeEventListener('pointerup', up); frame.removeEventListener('pointercancel', up);
+      if (layout !== dragLayout) return;  // a newer server layout superseded this gesture
       if (!resize && p.x != null) {  // snap to the nearest corner when close to it
         const [x, y, w, h] = pipRect(p); const m = 0.05 * W;
         const l = x < m, r = x + w > W - m, t = y < HEAD + m, b = y + h > HH - m;
@@ -257,8 +272,8 @@
       }
       renderFrames(); pushLayout();
     };
-    f.addEventListener('lostpointercapture', up);
-    f.addEventListener('pointermove', mv); f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
+    frame.addEventListener('lostpointercapture', up);
+    frame.addEventListener('pointermove', mv); frame.addEventListener('pointerup', up); frame.addEventListener('pointercancel', up);
   });
   function renderTileCtl() {
     const p = layout.pips.find((q) => q.src === sel); const el = $('compTileCtl');
@@ -291,7 +306,7 @@
   }
   $('compMain').onchange = () => { const m = $('compMain').value; layout.pips = layout.pips.filter((p) => p.src !== m); layout.main = m; pushLayout(); };
   $('compAdd').onchange = () => { const s = $('compAdd').value; if (!s) return; const used = layout.pips.map((p) => p.corner); const c = ['br', 'tr', 'bl', 'tl'].find((x) => !used.includes(x)) || 'br'; layout.pips.push({ src: s, corner: c, w: 0.28, opacity: 1 }); sel = s; pushLayout(); };
-  $('compLabel').onchange = () => { layout.label = $('compLabel').value; pushLayout(); };
+  $('compLabel').onchange = () => { layout.label = $('compLabel').value; if (!dragging) pushLayout(); };
   $('compPresetUse').onclick = async () => { const r = await BJ.api('/api/view/preset/use', { name: $('compPreset').value }); if (!r.ok) BJ.toast(r.message, true); };
   $('compPresetSave').onclick = async () => { const n = await BJ.ask('Save this layout as preset', ''); if (n) { const r = await BJ.api('/api/view/preset/save', { name: n }); BJ.toast(r.ok ? `Preset "${n}" saved` : r.message, !r.ok); } };
   $('compPresetDef').onclick = async () => { const n = $('compPreset').value; const r = await BJ.api('/api/view/preset/default', { name: n }); BJ.toast(r.ok ? `"${n}" is the recording default` : r.message, !r.ok); };
