@@ -104,16 +104,35 @@ try {
     check(`All fits ${w}×${h}`, fitOk(f), `doc ${f.docW}×${f.docH}, panels ${f.panels.map((p) => p.id + ':' + p.h + (p.over > 1 ? '+' + p.over : '')).join(' ')}, plots ${f.plots.map((p) => p[0] + ' ' + p[1] + '×' + p[2]).join(', ')}, video ${f.video}`);
     await shot(`all-${w}x${h}.png`);
   }
-  await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
-  for (const [k, id] of [['1', 'pDps'], ['2', 'pO2'], ['3', 'pCam']]) {
-    await page.keyboard.press(k); await sleep(700);
-    const st = await ev((id) => ({ focus: document.body.classList.contains('mode-focus'), shown: [...document.querySelectorAll('.panel')].filter((p) => p.offsetParent).map((p) => p.id), w: document.getElementById(id).clientWidth, tiles: [...document.querySelectorAll('#rail .tile')].filter((t) => t.offsetParent).length }), id);
-    const f = await fitReport();
-    check(`key ${k} focuses ${id}`, st.focus && st.shown.length === 1 && st.shown[0] === id && st.w > 1100 && st.tiles === 3, `shown ${st.shown} width ${st.w}, ${st.tiles} tiles`);
-    check(`focus ${id} fits 1440×900`, fitOk(f, id === 'pCam'), `panel over ${f.panels.map((p) => p.over)}; plots ${f.plots.map((p) => p[1] + '×' + p[2]).join(', ')}`);
+  for (const [width, height, keys] of [[1100, 700, false], [1440, 900, true]]) {
+    await page.setViewport({ width, height, deviceScaleFactor: keys ? 2 : 1 });
+    for (const [k, view, id] of [['1', 'dps', 'pDps'], ['2', 'o2', 'pO2'], ['3', 'cam', 'pCam']]) {
+      if (keys) await page.keyboard.press(k);
+      else await page.click(`#views [data-view="${view}"]`);
+      await sleep(700);
+      const st = await ev((id) => {
+        const stage = $('stage'), style = getComputedStyle(stage), panel = $(id);
+        return {
+          focus: document.body.classList.contains('mode-focus') && panel.classList.contains('focused'),
+          shown: [...document.querySelectorAll('.panel')].filter((p) => p.offsetParent).map((p) => p.id),
+          pressed: [...document.querySelectorAll('#views [aria-pressed=true]')].map((b) => b.dataset.view),
+          previews: document.querySelectorAll('#rail, [data-tile], #tDps, #tO2, #tCam').length,
+          width: panel.getBoundingClientRect().width,
+          available: stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        };
+      }, id);
+      check(`${keys ? 'key ' + k : 'top switcher'} focuses ${id} at full width without previews (${width}×${height})`,
+        st.focus && st.shown.join() === id && st.pressed.join() === view && st.previews === 0 && near(st.width, st.available, 1), JSON.stringify(st));
+      if (keys) {
+        const f = await fitReport();
+        check(`focus ${id} fits 1440×900`, fitOk(f, id === 'pCam'), `panel over ${f.panels.map((p) => p.over)}; plots ${f.plots.map((p) => p[1] + '×' + p[2]).join(', ')}`);
+      }
+    }
+    if (keys) await page.keyboard.press('Escape');
+    else await page.click('#views [data-view=all]');
+    check(`${keys ? 'Esc' : 'All button'} returns to All`, await ev(() => document.body.classList.contains('mode-all')
+      && !!document.querySelector('#views [data-view=all][aria-pressed=true]') && [...document.querySelectorAll('.panel')].filter((p) => p.offsetParent).length === 3));
   }
-  await page.keyboard.press('Escape'); await sleep(500);
-  check('Esc returns to All', await ev(() => document.body.classList.contains('mode-all') && [...document.querySelectorAll('.panel')].filter((p) => p.offsetParent).length === 3));
   await page.keyboard.press('2'); await sleep(300);
   await page.reload({ waitUntil: 'networkidle0' }); await sleep(1500);
   check('layout remembered after reload', await ev(() => document.getElementById('pO2').classList.contains('focused')));

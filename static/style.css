@@ -74,33 +74,19 @@ input[type=range] { accent-color: var(--accent) }
 .num { display: inline-flex; align-items: center; gap: 5px; color: var(--mut); font-size: 12px }
 .num input { width: 86px }
 
-/* ---------- stage: two modes */
+/* ---------- stage: All, Focus and Composite */
 #stage { height: calc(100vh - var(--bar-h)); padding: 10px; display: grid; gap: 10px; min-height: 0 }
 body.mode-all #stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas: "dps o2" "cam o2" }
-body.mode-all #rail { display: none }
 body.mode-all #pDps { grid-area: dps } body.mode-all #pO2 { grid-area: o2 } body.mode-all #pCam { grid-area: cam }
 body.mode-all .full { display: none !important }
-body.mode-focus #stage { grid-template-columns: 188px minmax(0, 1fr); grid-template-areas: "rail main" }
-body.mode-focus #rail { grid-area: rail; display: flex }
 body.mode-focus .panel { display: none }
 body.mode-focus .panel.focused { display: flex; grid-area: main }
-body.mode-comp #stage { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" }
-body.mode-comp #rail, body.mode-comp .panel { display: none }
+body.mode-focus #stage, body.mode-comp #stage { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" }
+body.mode-comp .panel { display: none }
 body.mode-comp #pComp { display: flex; grid-area: main }
 body:not(.mode-comp) #pComp { display: none }
-body.solo #stage { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" }
-body.solo #rail, body.solo .views, body.solo .icon.focus, body.solo .icon.popout { display: none !important }
-
-#rail { flex-direction: column; gap: 8px; min-height: 0 }
-.tile { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 9px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 2px }
-.tile:hover { border-color: var(--accent) }
-.tile.cur { display: none }
-.t-name { font-size: 10.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--dim); font-weight: 650 }
-.t-main { font: 500 19px/1.2 var(--f-num); color: var(--tx) }
-.t-sub { font: 11px var(--f-num); color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.tile canvas { width: 100%; aspect-ratio: 16/9; background: #07080a; border-radius: 4px; margin-top: 3px }
-.tile.all { margin-top: auto; color: var(--mut); font-size: 12px; align-items: center; flex-direction: row; justify-content: space-between }
+body.solo .views, body.solo .icon.focus, body.solo .icon.popout { display: none !important }
 
 /* ---------- panels */
 .panel { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px 8px; overflow: hidden }
@@ -486,7 +472,6 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
 @media (max-width: 1250px) {
   .views kbd { display: none }
   body.mode-all #stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr) }
-  body.mode-focus:not(.solo) #stage { grid-template-columns: 140px minmax(0, 1fr) }
   body.mode-focus .col.side { width: 324px }
   .ro { padding-inline: 5px }
   body.mode-focus .ro b { font-size: clamp(22px, 2.7vw, 32px) }
@@ -510,8 +495,6 @@ body.mode-all .sp input::-webkit-inner-spin-button { appearance: none }
   body.mode-all #stage { display: flex; flex-direction: column; overflow: auto }
   body.mode-all #stage .panel { flex: none; min-height: 400px }
   body.mode-all #stage #pO2 { height: 660px }
-  body.mode-focus:not(.solo) #stage { grid-template-columns: minmax(0, 1fr) }
-  body.mode-focus #rail { display: none }
   body.mode-focus .panel { overflow: auto }
   body.mode-focus .pbody { flex-direction: column; flex: 1 0 auto }
   body.mode-focus .pbody .main { flex: 1 0 400px }

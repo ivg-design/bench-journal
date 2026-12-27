@@ -107,17 +107,12 @@ BJ.setView = function (v, opts = {}) {
     b.classList.toggle('on', b.dataset.view === BJ.view.mode);
     b.setAttribute('aria-pressed', b.dataset.view === BJ.view.mode);
   });
-  document.querySelectorAll('#rail .tile').forEach((t) => {
-    t.classList.toggle('cur', t.dataset.tile === focus);
-    t.setAttribute('aria-pressed', t.dataset.tile === BJ.view.mode);
-  });
   if (!BJ.solo) localStorage.setItem(VIEW_KEY, JSON.stringify(BJ.view));
   BJ.emit('layout', { focus, comp });
   if (opts.by) BJ.toast(`${opts.by} switched to ${comp ? 'the composite view' : focus === 'cam' ? 'the microscope' : focus || 'all'}`);
 };
 document.querySelectorAll('#views button').forEach((b) => (b.onclick = () => BJ.setView(b.dataset.view)));
 document.querySelectorAll('[data-focus]').forEach((b) => (b.onclick = () => BJ.setView(BJ.view.mode === b.dataset.focus ? 'all' : b.dataset.focus)));
-document.querySelectorAll('#rail .tile').forEach((t) => (t.onclick = () => BJ.setView(t.dataset.tile)));
 BJ.on('focus', (d) => { if (!BJ.solo) BJ.setView(d.panel, { by: d.by }); });
 
 // drawer

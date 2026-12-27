@@ -67,9 +67,6 @@
     $('meterBtn').textContent = st.metering ? 'Stop' : 'Start (reset)';
     if (document.activeElement !== $('inBright')) $('inBright').value = st.brightness ?? '';
     if (document.activeElement !== $('inVol')) $('inVol').value = st.volume ?? '';
-    // tile
-    $('tDps').textContent = live ? `${BJ.fmt(st.vout, 2)} V  ${BJ.fmt(st.iout, 3)} A` : (lk.held_by ? 'held' : 'offline');
-    $('tDpsSub').textContent = live ? `${on ? 'ON' : 'off'} · ${st.mode} · ${st.emulator ? 'emulator' : st.port}` : (lk.mode || '');
   });
 
   // ---------------- setpoints: staged, applied with Apply / Enter

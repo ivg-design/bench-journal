@@ -14,8 +14,8 @@ whenever the instrument appears. For the DPS-150, connect its **micro-USB** data
 Four views, from the header or the keys:
 
 - **All** (`0` or `Esc`): every instrument fits the window with no scrolling (checked at 1440×900, 1728×1117 and 2560 wide).
-- **Focus** (`1` DPS, `2` 2C23T, `3` microscope): one instrument fills the window and the others become live tiles
-  (click a tile to swap).
+- **Focus** (`1` DPS, `2` 2C23T, `3` microscope): one instrument fills the available width. Switch using the
+  top bar or the number keys. Press `0` or `Esc` to return to All.
 - **Composite** (`4`): one 1920×1080 picture with a main source and picture-in-picture tiles, for recording.
 
 The **Journal** drawer (`J`) holds the timeline, the checklist and **Project & sync**. It slides over the instruments

@@ -242,8 +242,6 @@
     if (mode !== 'SCOPE') $('scInfo').textContent = live ? `scope idle (device in ${mode})` : '—';
     if (mode !== 'SCOPE') { if (lastScope) { lastScope = null; scopeChart.render(); } renderMeas(); }
     gate();
-    $('tO2').textContent = !live ? (lk.held_by ? 'held' : 'offline') : mode === 'DMM' ? `${BJ.sig(m.value, 5)} ${m.unit || ''}` : mode === 'SCOPE' && st.scope ? `${BJ.sig(st.scope.ch1_vpp_v, 3)} Vpp` : mode;
-    $('tO2Sub').textContent = live ? `${mode} · ${m.function || ''}${st.scope ? ' · ' + st.scope.ch1_freq_hz + ' Hz' : ''}` : (lk.mode || '');
   });
 
   function onScope({ scope: sc }) {

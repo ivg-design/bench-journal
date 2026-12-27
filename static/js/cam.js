@@ -235,8 +235,6 @@
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  // rail tile (Focus view): the live image itself, drawn from the video. The main canvas cannot be copied here: it is 1×1 while its panel is hidden.
-  setInterval(() => { const t = $('tCam'); if (t.offsetParent) drawInto(t.getContext('2d'), 0, 0, t.width, t.height, { overlays: false, scalebar: false, track: false }); }, 250);
 
   const toScreen = (p) => { const q = M.transformPoint(new DOMPoint(p[0] * imgW(), p[1] * imgH())); return [q.x, q.y]; };
   const toNorm = (x, y) => { const q = Minv.transformPoint(new DOMPoint(x, y)); return [q.x / imgW(), q.y / imgH()]; };

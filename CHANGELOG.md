@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.1 - 2026-12-27
+### Changed
+- Focused instruments use the full window width. Switch instruments in the top bar or with keys 1–3. Press Esc or 0 for All.
+
 ## 0.4.0 - 2026-12-27
 ### Added
 - **Shared GitHub projects.** Each project can use its own independent `projects/<slug>` branch in one

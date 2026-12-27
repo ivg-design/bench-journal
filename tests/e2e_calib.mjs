@@ -46,12 +46,28 @@ try {
   check('synthetic camera live at 1280×720 (browser and server agree)', fr.join() === '1280,720,1280,720', fr.join());
   check('chip: not calibrated (warn style)', /not calibrated|⚠/.test(await txt('#calChip')) && await ev(() => document.getElementById('calChip').classList.contains('warn')), await txt('#calChip'));
 
-  // Focus on another instrument: the microscope's rail tile must show the live image (a dark checker square and the light background differ)
-  await page.keyboard.press('1'); await sleep(900);
-  const tile = await ev(() => { const t = document.getElementById('tCam'); const g = t.getContext('2d'); const k = t.width / 1280; const px = (x, y) => Array.from(g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data);
-    return { shown: !!t.offsetParent, dark: px(115, 115), light: px(640, 650) }; });
-  check('rail tile shows the live microscope image, not a flat colour', tile.shown && tile.dark[0] < 110 && tile.light[0] > 150, JSON.stringify(tile));
-  await page.keyboard.press('3'); await sleep(900);
+  // Leaving the microscope must preserve the capture track. Check the actual image after returning.
+  const trackId = await ev(() => $('video').srcObject.getVideoTracks()[0].id);
+  await page.click('#views [data-view=dps]');
+  await page.waitForFunction(() => $('pDps').offsetParent && !$('pCam').offsetParent);
+  check('synthetic camera stays live while focusing DPS', await ev((id) => {
+    const track = $('video').srcObject?.getVideoTracks()[0];
+    return track?.id === id && track.readyState === 'live' && BJ.cam.live();
+  }, trackId));
+  const time = await ev(() => $('video').currentTime);
+  await page.keyboard.press('3');
+  await page.waitForFunction((t) => $('camCanvas').offsetParent && $('camCanvas').width > 1 && $('video').currentTime > t,
+    { timeout: 5000 }, time);
+  const image = await ev(() => {
+    const video = $('video'), track = video.srcObject?.getVideoTracks()[0], g = $('camCanvas').getContext('2d');
+    const red = (x, y) => {
+      const [u, v] = BJ.cam.toScreen([x / BJ.cam.imgW(), y / BJ.cam.imgH()]);
+      return g.getImageData(Math.round(u), Math.round(v), 1, 1).data[0];
+    };
+    return { id: track?.id, live: track?.readyState === 'live' && !video.paused, dark: red(115, 115), light: red(640, 650) };
+  });
+  check('switching back restores the microscope checkerboard on the same live track',
+    image.id === trackId && image.live && image.dark < 110 && image.light > 150, JSON.stringify(image));
 
   log('\n== two-point: K opens the panel; loupe while picking; repeat; edge snap');
   const vc = await scr([640, 360]); await page.mouse.move(vc[0], vc[1]);
@@ -81,12 +97,19 @@ try {
   const loupe = await drag([bx0 + 3, by - 20], [bx1 - 3, by - 20], { holdCheck: async (e) => {
     await sleep(120);
     // loupe: 150 CSS px square, 22 px right/below the cursor (flipped near the edges), amber border
-    return ev(([x, y]) => { const c = document.getElementById('ovCanvas'); const r = c.getBoundingClientRect(); const d = devicePixelRatio; const g = c.getContext('2d');
+    const [edgeX] = await scr([bx1, by - 20]);
+    return ev(([x, y], edgeX) => { const c = document.getElementById('ovCanvas'); const r = c.getBoundingClientRect(); const d = devicePixelRatio; const g = c.getContext('2d');
       let lx = (x - r.x + 22), ly = (y - r.y + 22); if ((lx + 150) * d > c.width) lx = x - r.x - 22 - 150; if ((ly + 150) * d > c.height) ly = y - r.y - 22 - 150;
-      const px = (u, v) => Array.from(g.getImageData(Math.round(u * d), Math.round(v * d), 1, 1).data);
-      return { border: px(lx + 0.4, ly + 75), inside: px(lx + 75 - 20, ly + 75), picking: document.getElementById('calPanel').classList.contains('picking') }; }, e);
+      // Sample the stroke center above the measurement line. The bar ends 3 source pixels to the right of the pointer.
+      const px = (u) => Array.from(g.getImageData(Math.floor(u * d), Math.floor((ly + 50) * d), 1, 1).data);
+      const scale = (edgeX - x) / 3 * 5;
+      return { border: px(lx), dark: px(lx + 75 + 2 * scale), light: px(lx + 75 + 4 * scale),
+        picking: document.getElementById('calPanel').classList.contains('picking') };
+    }, e, edgeX);
   } });
-  check('loupe drawn next to the cursor while dragging (amber frame, opaque magnified image)', loupe.border[0] > 200 && loupe.border[1] > 130 && loupe.border[2] < 110 && loupe.inside[3] === 255, JSON.stringify(loupe));
+  check('loupe drawn next to the cursor while dragging (amber frame, opaque 5× bar edge)',
+    loupe.border[0] > 200 && loupe.border[1] > 130 && loupe.border[2] < 110
+    && loupe.dark[3] === 255 && loupe.light[3] === 255 && loupe.dark[0] < 110 && loupe.light[0] > 150, JSON.stringify(loupe));
   check('the panel fades and lets the pointer through while a pick is dragged, and comes back after', loupe.picking === true && !(await ev(() => document.getElementById('calPanel').classList.contains('picking'))));
   await page.click('#cpRepeat');
   await drag([bx0 - 2, by + 25], [bx1 + 2, by + 25]);
