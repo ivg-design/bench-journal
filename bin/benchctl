@@ -1011,7 +1011,7 @@ def build():
         m.add_argument(f"--{k}")
     m.add_argument("--cmode", choices=["off", "x", "y", "xy"], help="cursor mode for `scope cursor set`")
     m.add_argument("--reset", action="store_true"); m.add_argument("--fit", action="store_true", help="view: fit both channels")
-    m.add_argument("--label"); m.add_argument("--port"); m.add_argument("--backend", choices=["direct", "bridge"]); m.add_argument("--auto", choices=["on", "off"])
+    m.add_argument("--label"); m.add_argument("--port"); m.add_argument("--backend", choices=["direct", "bridge", "bench"]); m.add_argument("--auto", choices=["on", "off"])
     m.set_defaults(fn=c_meter)
 
     s = sp.add_parser("scope", help="microscope: camera, overlays, calibration",

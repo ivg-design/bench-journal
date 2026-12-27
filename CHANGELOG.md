@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.7.0 - 2026-12-27
+### Changed
+- Connect a 2C23T through a configured Linux bench PC over SSH. Save LCD imports screenshots from the unmounted scope drive while the serial link stays open. An unexpected disconnect immediately disables remote control.
+
 ## 0.6.4 - 2026-12-27
 ### Changed
 - Use the same 34 px height for controls and status pills across instrument panels, toolbars, pop-outs, menus, dialogs and the Journal. Enlarge checkboxes and keep connection badges on one line.

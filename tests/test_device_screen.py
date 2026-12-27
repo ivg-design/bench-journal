@@ -115,7 +115,8 @@ def test_unavailable_metadata(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["off", "busy", "link_change", "refused", "saved", "stale"])
+@pytest.mark.parametrize("scenario", ["off", "busy", "link_change", "refused", "saved", "stale",
+                                      "remote", "no_storage", "usb_swap"])
 async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
     """Exercise the HTTP handler and session import using a fake driver and mounted directory."""
     import asyncio
@@ -132,6 +133,20 @@ async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
     (path / "IMG_01.BMP").write_bytes(BMP)
     driver = Mock(spec=O2C23TDirect)
     driver.info.return_value = {"port": PORT, "connected": True}
+    if scenario in ("remote", "no_storage", "usb_swap"):
+        driver.info.return_value = {"port": "ssh:2c23t", "connected": True, "mode": "bench", "usb_instance": "3-2:7"}
+        def read_remote(identity, name=None):
+            assert identity == "3-2:7"
+            if scenario == "no_storage":
+                raise OSError("No disk")
+            if name is None:
+                return b"IMG_01.BMP\nIMG_02.BMP\n" if driver.save_device_screen.await_count else b"IMG_01.BMP\n"
+            assert name == "IMG_02.BMP"
+            if scenario == "usb_swap":
+                driver.info.return_value = {**driver.info.return_value, "usb_instance": "3-2:8"}
+            return BMP
+        monkeypatch.setattr(screen, "_bench_read", read_remote)
+        monkeypatch.setattr(screen, "snapshot", lambda _: pytest.fail("Mac mount probe on bench PC path"))
 
     async def save():
         if scenario == "refused":
@@ -155,13 +170,13 @@ async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
         result = await app.api_o2_screen(req)
         res = json.loads(result.text)
         assert bench.capturing == int(scenario == "busy")
-        assert driver.save_device_screen.await_count == int(scenario in {"saved", "stale", "refused"})
+        assert driver.save_device_screen.await_count == int(scenario in {"saved", "stale", "refused", "remote", "usb_swap"})
         driver.release.assert_not_called()
         driver.connect.assert_not_called()
-        if scenario in {"saved", "stale"}:
+        if scenario in {"saved", "stale", "remote", "usb_swap"}:
             assert result.status == 200 and res["saved_on_device"]
             assert bench.event.call_args.args[0] == "o2_screen"
-            if scenario == "saved":
+            if scenario in {"saved", "remote"}:
                 with Image.open(res["png"]) as frame:
                     assert frame.format == "PNG" and frame.size == (320, 240)
             else:
@@ -171,3 +186,22 @@ async def test_camera_free_screen_api(scenario, scope, tmp_path, monkeypatch):
             assert not res["ok"] and result.status == (403 if scenario == "off" else 409)
     finally:
         s.close()
+
+
+@pytest.mark.parametrize("after", [b"", b"IMG_02.BMP\n", b"IMG_01.BMP\nIMG_02.BMP\nIMG_03.BMP\n",
+                                  b"IMG_01.BMP\n", b"IMG_01.BMP\n../IMG_02.BMP\n", b"IMG_01.BMP\nIMG_01.BMP\n"])
+def test_remote_refuses_ambiguous_directories(monkeypatch, after):
+    listing = iter([b"IMG_01.BMP\n", after])
+    monkeypatch.setattr(screen, "_bench_read", lambda identity, name=None: next(listing))
+    token = screen.bench_snapshot("1-2:3")
+    assert token and screen.read_new(token) is None
+
+
+def test_remote_ties_listing_to_uart(monkeypatch):
+    from types import SimpleNamespace
+    from drivers import bench_serial
+    monkeypatch.setattr(bench_serial, "ssh_command", lambda *args: ["fake"])
+    reply = b"BJ-SCOPE 1 1-2:4\nIMG_01.BMP\n"
+    monkeypatch.setattr(screen.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=reply))
+    assert screen.bench_snapshot("1-2:3") is None
+    assert screen.bench_snapshot("1-2:4").names == {"IMG_01.BMP"}

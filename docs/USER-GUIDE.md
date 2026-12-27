@@ -16,9 +16,14 @@ Time charts stop advancing while disconnected. Zoom, pan, cursors and the sessio
 A reconnect follows the reported device mode again. The last frame stays in memory only. Use **Capture**
 before releasing the port to save the waveform in the session.
 
-**Save LCD** in the 2C23T header saves a screenshot of the actual device display. Use a direct
+If your scope plugs into a Linux computer, [set up the Bench PC link](BENCH-PC.md). Select
+**Bench PC** in the disconnected badge and connect. This keeps USB storage on the bench PC
+and uses SSH for measurements and LCD imports. **Local USB** returns to the Mac's USB ports.
+
+**Save LCD** in the 2C23T header saves a screenshot of the actual device display. Use a direct or Bench PC
 connection and enable **control** because the firmware writes an image to its own drive.
-Bench Journal keeps the port open. When macOS exposes a single new image on the matching
+Bench Journal keeps the port open. In Bench PC mode the scope drive stays unmounted and
+import takes about ten seconds. With local USB, when macOS exposes a single new image on the matching
 mounted drive, the app previews it and saves a PNG in the Journal. Otherwise, a confirmed save
 remains on the instrument. Check the drive before repeating a timed-out request.
 Use **Capture** on the scope for waveform data and a plotted PNG.

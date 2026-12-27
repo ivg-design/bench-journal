@@ -1,0 +1,2 @@
+# Bench Journal: keep OpenScope FAT storage unmounted, allow only read access for the scope operators.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", ATTRS{idVendor}=="2e3c", ATTRS{idProduct}=="5720", ATTRS{product}=="Runtime Storage", ENV{UDISKS_IGNORE}="1", GROUP:="dialout", MODE:="0640"

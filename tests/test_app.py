@@ -486,3 +486,37 @@ async def test_project_layout_selection(api, monkeypatch):
     result = await post(c, "project/create", name="Separate test")
     assert result["project"]["branch"] == "main"
     assert result["project"]["layout"] == "separate"
+
+
+async def test_bench_is_configured_locally_and_only_for_scope(api, monkeypatch):
+    client, bench = api
+    monkeypatch.setattr(extras, "bench_configured", lambda: False)
+    await post(client, "o2/link/settings", 409, backend="bench")
+    monkeypatch.setattr(extras, "bench_configured", lambda: True)
+    await post(client, "dps/link/settings", 400, backend="bench")
+    await post(client, "o2/link/settings", backend="bench")
+    assert extras.load_settings()["o2"]["backend"] == "bench"
+    assert bench.settings["dps"]["backend"] == "direct"
+    await post(client, "o2/link/settings", backend="direct")
+    assert extras.load_settings()["o2"]["backend"] == "direct"
+
+
+async def test_release_wins_when_a_connect_is_in_flight(api):
+    client, bench = api
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow_connect(port):
+        started.set()
+        await finish.wait()
+        return {"ok": True}
+
+    bench.o2.backend.connect = slow_connect
+    bench.o2.backend.release.return_value = {"ok": True}
+    pending = asyncio.create_task(post(client, "o2/link/connect"))
+    await asyncio.wait_for(started.wait(), 1)
+    await post(client, "o2/control", 409, enabled=True)
+    await post(client, "o2/link/release")
+    finish.set()
+    assert (await pending)["error"] == "superseded"
+    assert bench.link["o2"]["released"] and not bench.o2_control
+    await post(client, "o2/control", 409, enabled=True)

@@ -62,6 +62,14 @@ def src_of(request, b):
 
 
 # ====================================================================== settings
+def link_modes(kind):
+    return ("direct", "bridge", "bench") if kind == "o2" else ("direct", "bridge")
+
+
+def bench_configured():
+    return os.path.isfile(os.path.expanduser("~/.config/bench-journal/scope-ssh.json"))
+
+
 def load_settings():
     s = json.loads(json.dumps(DEFAULT_SETTINGS))
     if os.path.isfile(SETTINGS_PATH):
@@ -72,7 +80,7 @@ def load_settings():
                 saved = d.get(k)
                 if not isinstance(saved, dict):
                     continue
-                if saved.get("backend") in ("direct", "bridge"):
+                if saved.get("backend") in link_modes(k):
                     s[k]["backend"] = saved["backend"]
                 for key in ("auto_connect", "panel_free"):
                     if key in s[k] and isinstance(saved.get(key), bool):
@@ -130,7 +138,7 @@ def make_backend(kind, settings, on_event):
             from drivers.dps150 import DPS150Direct
             return DPS150Direct(panel_free=settings["dps"].get("panel_free", True), on_event=on_event), None
         from drivers.o2c23t import O2C23TDirect
-        return O2C23TDirect(on_event=on_event), None
+        return O2C23TDirect(on_event=on_event, bench_pc=mode == "bench"), None
     except Exception as e:  # noqa: BLE001  (driver missing or broken: fall back, say so)
         return Bridge(kind), f"direct driver unavailable ({type(e).__name__}: {e}); using the app bridge"
 
@@ -188,6 +196,8 @@ def link_info(bench, kind):
         pass
     info.update(bench.link[kind])
     info["settings"] = bench.settings[kind]
+    if kind == "o2":
+        info["bench_configured"] = bench_configured()
     return info
 
 
@@ -207,17 +217,20 @@ async def apply_backend(bench, kind):
 
 async def connect_backend(bench, kind, port=None, source="ui"):
     f = bench.dps if kind == "dps" else bench.o2
-    if bench.link[kind].get("connecting"):
+    link = bench.link[kind]
+    if link.get("connecting") or link.get("releasing"):
         return {"ok": False, "error": "connecting", "message": "a connection is already in progress"}
     bench.invalidate_control(kind)
     bench.state[kind] = {"connected": False, "error": "connecting"}
-    bench.link[kind]["connecting"] = True
+    link.update(connecting=True, released=False)
     try:
         r = await asyncio.wait_for(f.backend.connect(port), 15)
     except Exception as e:  # noqa: BLE001
         r = {"ok": False, "error": "connect_failed", "message": f"{type(e).__name__}: {e}"}
-    bench.link[kind]["connecting"] = False
-    bench.link[kind]["released"] = False
+    finally:
+        link["connecting"] = False
+    if link is not bench.link[kind] or link.get("released"):
+        return {"ok": False, "error": "superseded", "message": "Port released while connecting"}
     hb = r.get("held_by")
     if isinstance(hb, dict):
         hb = f"{hb.get('name') or 'another process'} (pid {hb.get('pid')})"
@@ -236,7 +249,7 @@ async def auto_connect_loop(bench):
         for kind in ("dps", "o2"):
             st = bench.settings[kind]
             lk = bench.link[kind]
-            if st["backend"] != "direct" or not st.get("auto_connect") or lk.get("released") or lk.get("connecting"):
+            if st["backend"] not in ("direct", "bench") or not st.get("auto_connect") or lk.get("released") or lk.get("connecting"):
                 continue
             if bench.state[kind].get("connected"):
                 continue
@@ -257,8 +270,12 @@ async def api_link(request):
     if action == "release":
         bench.invalidate_control(kind)
         bench.state[kind] = {"connected": False, "error": "released"}
-        r = await f.backend.release()
-        bench.link[kind].update(released=True, held_by=None)
+        link = bench.link[kind]
+        link.update(released=True, releasing=True, held_by=None)
+        try:
+            r = await f.backend.release()
+        finally:
+            link.pop("releasing", None)
         bench.event(f"{kind}_link", src, text=f"{'DPS-150' if kind == 'dps' else '2C23T'} port released"
                     + (" (output left as it is)" if kind == "dps" else ""))
         bench.broadcast_state()
@@ -269,9 +286,13 @@ async def api_link(request):
             return jerr(400, "bad_settings", "auto_connect and panel_free must be booleans")
         changed = []
         if "backend" in b:
-            if b["backend"] not in ("direct", "bridge"):
-                return jerr(400, "bad_backend", "backend must be direct or bridge")
+            if b["backend"] not in link_modes(kind):
+                return jerr(400, "bad_backend", "Unknown instrument connection")
+            if b["backend"] == "bench" and not bench_configured():
+                return jerr(409, "not_configured", "Set up the local Bench PC SSH profile first.")
             if b["backend"] != st["backend"]:
+                if bench.link[kind].get("connecting") or bench.link[kind].get("releasing"):
+                    return jerr(409, "busy", "Wait for the instrument connection to finish.")
                 st["backend"] = b["backend"]
                 changed.append("backend")
         if "auto_connect" in b:

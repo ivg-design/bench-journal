@@ -78,7 +78,7 @@ Writes need the control gate, which is **off at every server start**.
 | POST `/api/o2/dmm` | `{what: func\|hold\|rel, value}` | DMM function (`DCV ACV RES DIODE CAP CONT TEMP TEMPF DCA ACA DCMA ACMA AUTO`), hold, relative |
 | POST `/api/o2/scope` | `{what, ch?, value?, mode?, src?, edge?, level?}` | `run stop single auto tb vdiv coup ch trig`. For `tb` and `vdiv`, `value` is `+` or `-` (one step) or a value with its unit (`1ms`, `500mV`): the device is stepped until it reports that setting, and the reply has `sent`, `steps` and `value`. Nothing is set by index |
 | POST `/api/o2/gen` | `{action: wave\|freq\|amp\|duty\|sweep\|fm\|run\|stop\|state, value?, values?}` | generator |
-| POST `/api/o2/screen` | `{}` | Direct connection and control required. Sends one `SHOT`, leaves the serial port open and returns `saved_on_device`, plus a session `png` path if imported. A null path means the LCD was saved only on the device. Check the drive after a timeout before attempting another shot. |
+| POST `/api/o2/screen` | `{}` | Direct or Bench PC connection and control required. Sends one `SHOT`, leaves the serial port open and returns `saved_on_device`, plus a session `png` path if imported. On Bench PC, `no_storage` means no request was sent. A null path means the LCD was saved only on the device. Check the drive after a timeout before attempting another shot. |
 | POST `/api/o2/capture` | `{label?}` | waveform CSV + PNG into the session |
 | GET `/api/o2/measure` | | per-channel measurements: `vpp vrms vavg vmax vmin freq period duty_pos duty_neg rise fall`, each tagged `fw` (device) or `calc` (computed from the frame), `null` when not measurable |
 
@@ -90,7 +90,7 @@ The `state` query works with control off.
 |---|---|---|
 | POST `/api/{dps\|o2}/link/connect` | `{port?}` | open the port (picked by USB VID:PID when no port is given) |
 | POST `/api/{dps\|o2}/link/release` | | close it, so another program can use the instrument |
-| POST `/api/{dps\|o2}/link/settings` | `{backend?: direct\|bridge, auto_connect?: bool, panel_free?: bool}` | link settings |
+| POST `/api/{dps\|o2}/link/settings` | `{backend?: direct\|bridge\|bench, auto_connect?: bool, panel_free?: bool}` | Only the 2C23T supports `bench`. It uses the [local SSH profile](BENCH-PC.md). Connect with an empty body after switching. |
 
 Errors: `no_device`, `ambiguous` (with `candidates`), `held` (another process has the port, with `port`),
 `not_dps150` / `not_2c23t`.

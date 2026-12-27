@@ -512,7 +512,8 @@
     const reconnect = reviewing;
     reviewing = false;
     const sim = st.app && st.app.simulated;
-    $('o2Badge').textContent = `${sim ? 'EMULATOR ' : ''}${st.port || ''}${st.firmware ? ' · ' + st.firmware.version : ''} · ${lk.mode === 'bridge' ? 'via app' : 'direct'}`;
+    const via = lk.mode === 'bench' ? 'Bench PC · SSH' : `${sim ? 'EMULATOR ' : ''}${st.port || ''} · ${lk.mode === 'bridge' ? 'via app' : 'direct'}`;
+    $('o2Badge').textContent = via + (st.firmware ? ' · ' + st.firmware.version : '');
     $('o2Badge').className = 'badge instrument-link ' + (sim ? 'emu' : 'ok');
     followMode(mode);
     if (reconnect && lastScope) {
@@ -690,7 +691,7 @@
     const on = BJ.S.o2Control && live && !reviewing;
     $('o2Ctl').disabled = !live || reviewing;
     $('o2Ctl').checked = !!on;
-    const direct = (BJ.S.o2?.link || BJ.S.link.o2)?.mode === 'direct';
+    const direct = ['direct', 'bench'].includes((BJ.S.o2?.link || BJ.S.link.o2)?.mode);
     $('screenBtn').disabled = !direct || !on || screenBusy || captureBusy;
     $('screenBtn').title = !direct ? 'Requires the direct 2C23T driver' :
       !on ? 'Enable control to save a screenshot on the 2C23T' :

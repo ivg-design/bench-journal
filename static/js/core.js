@@ -245,13 +245,16 @@ BJ.renderLink = function (kind, d, el) {
       : `<b>${app} is running but has no device connected.</b> <code>${BJ.esc(d && d.message || '')}</code>`;
     html += `<span class="grow"></span><button class="btn sm" data-lk="direct">Use direct driver</button>`;
   } else {
-    const err = lk.last_error || (d && d.error && d.error !== 'not_connected' ? `${d.error}: ${d.message}` : '');
+    const err = lk.released ? '' : lk.last_error || (d?.message && d.error !== 'not_connected' ? d.message : '');
     html = lk.held_by ? `<b>Port held by ${BJ.esc(lk.held_by)}.</b> Close it, or press Retry.`
-      : lk.released ? `<b>${name} port released.</b> ${app} can use it now.`
+      : lk.released ? `<b>${name} port released.</b>`
       : `<b>${name} not connected.</b>`;
     if (err && !lk.held_by) html += ` <code>${BJ.esc(err)}</code>`;
+    if (lk.mode === 'bench') html += ' <span>Bench PC · SSH</span>';
     html += `<span class="grow"></span><button class="btn sm primary" data-lk="connect">${lk.held_by ? 'Retry' : 'Connect'}</button>`
       + `<label class="toggle"><input type="checkbox" data-lk="auto" ${lk.settings && lk.settings.auto_connect ? 'checked' : ''}><span>auto-connect</span></label>`
+      + (lk.mode === 'bench' ? '<button class="btn sm" data-lk="direct">Local USB</button>'
+        : lk.bench_configured ? '<button class="btn sm" data-lk="bench">Bench PC</button>' : '')
       + `<button class="btn sm" data-lk="bridge" title="Use the original app's control socket instead">Bridge</button>`;
   }
   el.className = 'linkbar' + (lk.mode === 'bridge' || lk.released ? ' info' : '');
@@ -268,7 +271,7 @@ document.addEventListener('click', async (e) => {
   let r;
   if (a === 'connect') { b.disabled = true; b.textContent = 'Connecting…'; r = await BJ.api(`/api/${kind}/link/connect`, {}); }
   else if (a === 'release') r = await BJ.api(`/api/${kind}/link/release`, {});
-  else if (a === 'bridge' || a === 'direct') r = await BJ.api(`/api/${kind}/link/settings`, { backend: a });
+  else if (['bridge', 'direct', 'bench'].includes(a)) r = await BJ.api(`/api/${kind}/link/settings`, { backend: a });
   if (r && !r.ok) BJ.toast(`${r.error}: ${r.message}`, true);
 });
 document.addEventListener('change', async (e) => {

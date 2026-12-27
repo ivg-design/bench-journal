@@ -18,6 +18,8 @@ scripts can work alongside you through a local API and a CLI.
   - OFF is always available.
 - **Charts that measure.** Markers, X/Y cursors, zoom with a mini-map, and per-channel scope measurements, each
   tagged as the device's own or computed from the waveform.
+- **Remote 2C23T.** A [Linux bench PC](docs/BENCH-PC.md) can stream the scope and import its LCD
+  screenshots over SSH without forwarding or remounting USB storage.
 - **Microscope with real dimensions.** Calibrate with a grid, a ruler or two points, then measure lines, circles,
   angles and areas in mm with an uncertainty. If the camera or resolution changes, sizes fall back to pixels with a
   warning. Recheck the calibration after changing optics or swapping identical cameras.

@@ -509,8 +509,9 @@ def process_name(pid):
 # ---------------------------------------------------------------- the driver
 
 class O2C23TDirect:
-    def __init__(self, on_event=None):
+    def __init__(self, on_event=None, *, bench_pc=False):
         self.on_event = on_event
+        self._bench_pc = bench_pc
         self._ser = None
         self._port = None
         self._usb_id = None
@@ -529,8 +530,11 @@ class O2C23TDirect:
 
     # ---- public
     def info(self):
-        return {"mode": "direct", "connected": self._connected(), "port": self._port,
-                "usb_id": self._usb_id, "emulator": self._emulator}
+        link = {"mode": "bench" if self._bench_pc else "direct", "connected": self._connected(),
+                "port": self._port, "usb_id": self._usb_id, "emulator": self._emulator}
+        if self._bench_pc:
+            link["usb_instance"] = getattr(self._ser, "identity", None)
+        return link
 
     async def connect(self, port=None):
         self._bind_loop()
@@ -540,7 +544,14 @@ class O2C23TDirect:
                     return {"ok": True, "cmd": "connect", "already": True, **self.info()}
                 return {"ok": False, "cmd": "connect", "error": "busy",
                         "message": f"already connected to {self._port}; release it first"}
-            if port is None:
+            if self._bench_pc:
+                from .bench_serial import PORT
+                if port is not None and port != PORT:
+                    return {"ok": False, "cmd": "connect", "error": "bad_port",
+                            "message": "Bench PC mode only accepts the configured scope"}
+                pick = {"ok": True, "port": PORT, "usb_id": USB_ID}
+                emulator = False
+            elif port is None:
                 pick = select_port(await asyncio.to_thread(list_serial_ports))
                 emulator = False
             else:
@@ -550,7 +561,7 @@ class O2C23TDirect:
             if not pick["ok"]:
                 return {"cmd": "connect", **pick}
             p = pick["port"]
-            holders = await asyncio.to_thread(port_holders, p)
+            holders = [] if self._bench_pc else await asyncio.to_thread(port_holders, p)
             if holders:
                 names = [f"{await asyncio.to_thread(process_name, x) if x != 'unknown' else 'unknown process'} (pid {x})"
                          for x in holders]
@@ -560,7 +571,15 @@ class O2C23TDirect:
                         "pids": holders, "message": f"{p} is held by {held_by}; close it or press Retry"}
             self._held = None
             try:
-                ser = await asyncio.to_thread(self._open, p)
+                opening = asyncio.create_task(asyncio.to_thread(self._open, p))
+                ser = await asyncio.shield(opening)
+            except asyncio.CancelledError:
+                # A cancelled worker can still finish opening its exclusive port.
+                def release_late(task):
+                    if not task.cancelled() and task.exception() is None:
+                        asyncio.create_task(asyncio.to_thread(task.result().close))
+                opening.add_done_callback(release_late)
+                raise
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "cmd": "connect", "error": "open_failed", "port": p,
                         "message": f"cannot open {p}: {e}"}
@@ -645,6 +664,9 @@ class O2C23TDirect:
 
     # ---- serial (blocking parts run in threads)
     def _open(self, port):
+        if self._bench_pc:
+            from .bench_serial import BenchSerial
+            return BenchSerial(port)
         import fcntl
         import termios
         import serial
@@ -914,7 +936,7 @@ class O2C23TDirect:
     # ---- request helpers
     def _app_block(self):
         h = self._held
-        return {"name": APP_NAME, "mode": "direct", "simulated": self._emulator,
+        return {"name": APP_NAME, "mode": "bench" if self._bench_pc else "direct", "simulated": self._emulator,
                 "test_port": self._port if self._emulator else None,
                 "port_held": {"port": h["port"], "pids": h["pids"]} if h else None}
 

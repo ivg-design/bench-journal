@@ -34,7 +34,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.6.4"
+VERSION = "0.7.0"
 
 log = logging.getLogger("bench")
 
@@ -104,6 +104,20 @@ class Bench:
             extras.broadcast_overlays(self)
 
     def driver_event(self, kind, ev):
+        if kind == "o2" and ev.get("type") == "disconnected":
+            current = self.state["o2"]
+            port = (current.get("status") or {}).get("port")
+            # A late reader callback must not replace a release or a different device.
+            if (current.get("error") in ("released", "disconnected") or self.link["o2"].get("released")
+                    or (port and ev.get("port") and port != ev["port"])):
+                return
+            self.invalidate_control("o2")
+            message = ev.get("message") or "2C23T serial connection lost"
+            self.state["o2"] = {"reachable": True, "connected": False, "error": "disconnected",
+                                "message": message, "at": now(), "link": extras.link_info(self, "o2")}
+            self.broadcast_state()
+            self.event("o2_link", "device", text=f"disconnected: {message}", data=ev, need_session=False)
+            return
         if kind == "o2" and ev.get("type") == "dmm":
             link = self.state["o2"]
             status = link.get("status") or {}
@@ -274,6 +288,14 @@ class Bench:
     async def o2_loop(self):
         prev = {"connected": None, "mode": None, "reachable": None}
         while True:
+            # A direct port can report open during the handshake or while release
+            # waits for the command queue. Only a new connect clears these states.
+            link = self.link["o2"]
+            offline = self.state["o2"].get("error") in ("released", "disconnected") or link.get("released")
+            if link.get("connecting") or (offline and not isinstance(self.o2.backend, extras.Bridge)):
+                prev.update(connected=False, mode=None)
+                await asyncio.sleep(0.25)
+                continue
             t0 = now()
             epoch = self.control_epoch["o2"]
             r = await self.o2.status()
@@ -304,12 +326,12 @@ class Bench:
                     self.scope_task = asyncio.create_task(self.fetch_scope())
             else:
                 self.clear_scope()
-                if prev["connected"]:
-                    self.invalidate_control("o2")
-                    self.broadcast_state()
                 reachable = r.get("error") != "app_not_running"
                 self.state["o2"] = {"reachable": reachable, "connected": False, "error": r.get("error"),
                                     "message": r.get("message"), "app": r.get("app"), "at": t, "link": extras.link_info(self, "o2")}
+                if prev["connected"]:
+                    self.invalidate_control("o2")
+                    self.broadcast_state()
                 if prev["connected"] or (prev["reachable"] and not reachable):
                     self.event("o2_link", "device", text=f"{r.get('error')}: {r.get('message')}")
                 prev.update(connected=False, reachable=reachable, mode=None)
@@ -1076,6 +1098,10 @@ async def api_o2_control(request):
     b = await body(request)
     if not isinstance(b.get("enabled"), bool):
         return jerr(400, "bad_value", "enabled must be true or false")
+    if b["enabled"]:
+        link = extras.link_info(bench, "o2")
+        if link.get("connecting") or link.get("released") or link.get("connected") is False:
+            return jerr(409, "not_connected", "Connect the 2C23T before enabling control.")
     if not b["enabled"]:
         bench.control_epoch["o2"] += 1
     bench.o2_control = b["enabled"]
@@ -1128,7 +1154,13 @@ async def api_o2_screen(request):
             info = driver.info()
             if not info.get("connected") or not info.get("port"):
                 return jerr(409, "not_connected", "Connect the 2C23T first.")
-            token = await asyncio.to_thread(device_screen.snapshot, info["port"])
+            remote = info.get("mode") == "bench"
+            if remote:
+                token = await asyncio.to_thread(device_screen.bench_snapshot, info.get("usb_instance"))
+                if token is None:
+                    return jerr(409, "no_storage", "Bench PC cannot verify the scope drive. No screenshot requested.")
+            else:
+                token = await asyncio.to_thread(device_screen.snapshot, info["port"])
             if not bench.o2_control or bench.control_epoch["o2"] != epoch or driver is not bench.o2.backend:
                 return jerr(409, "superseded", "Control or connection changed before capture.")
             result = await driver.save_device_screen()
@@ -1137,16 +1169,22 @@ async def api_o2_screen(request):
                                                 "message": result.get("message")})
             return web.json_response(result, status=409)
 
-        # A confirmed save is distinct from the Mac seeing the new file.
+        # A confirmed save is distinct from seeing the new file.
         # Only reread the directory. Never retry SHOT, release, eject or remount.
         png = None
-        message = "Saved on the 2C23T. The new image is not visible on this Mac."
+        message = "Saved on the 2C23T. The new image is not visible to Bench Journal."
         if token is not None:
-            for pause in (0.35, 0.7, 1.2):
+            # SHOT signals two medium-absent events and one medium-change.
+            # Give Linux's 2 s media polling time to consume them without
+            # probing a transient disk. The serial queue stays available.
+            pauses = (6.25, 1.0) if remote else (0.35, 0.7, 1.2)
+            for pause in pauses:
                 await asyncio.sleep(pause)
-                if driver is not bench.o2.backend or not driver.info().get("connected"):
+                if driver is not bench.o2.backend or driver.info() != info:
                     break
                 data = await asyncio.to_thread(device_screen.read_new, token)
+                if driver is not bench.o2.backend or driver.info() != info:
+                    break
                 if not data:
                     continue
                 import io

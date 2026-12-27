@@ -1,4 +1,4 @@
-"""Read a single OpenScope screenshot from its already mounted macOS FAT disk.
+"""Read a single OpenScope screenshot from macOS or an unmounted bench PC disk.
 
 Both functions block. Run off the event loop, with snapshot before SHOT and
 read_new only after a fresh success. Neither function issues a device command.
@@ -36,6 +36,33 @@ class _Snapshot:
     port: str
     volume: _Volume
     names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _BenchSnapshot:
+    identity: str
+    names: frozenset[str]
+
+
+def _bench_read(identity, name=None):
+    from drivers.bench_serial import ssh_command
+    command = ssh_command("list") if name is None else ssh_command("read", name)
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=5, check=True)
+    header, sep, data = result.stdout.partition(b"\n")
+    if not sep or not identity or header != f"BJ-SCOPE 1 {identity}".encode("ascii"):
+        raise ValueError("Scope connection changed")
+    return data
+
+
+def bench_snapshot(identity):
+    try:
+        names = _bench_read(identity).decode("ascii").splitlines()
+        if len(names) != len(set(names)) or any(not _NAME.fullmatch(n) for n in names):
+            return None
+        return _BenchSnapshot(identity, frozenset(n.upper() for n in names))
+    except _ERRORS:
+        return None
 
 
 def _plist(*args):
@@ -109,8 +136,23 @@ def snapshot(port: str) -> _Snapshot | None:
         return None
 
 
-def read_new(token: _Snapshot | None) -> bytes | None:
+def read_new(token: _Snapshot | _BenchSnapshot | None) -> bytes | None:
     """Try once. A stale host directory cache is never evidence of a new file."""
+    if isinstance(token, _BenchSnapshot):
+        current = bench_snapshot(token.identity)
+        if current is None or not token.names < current.names:
+            return None
+        new = current.names - token.names
+        if len(new) != 1:
+            return None
+        try:
+            name, = new
+            data = _bench_read(token.identity, name)
+            if len(data) == _SIZE and data.startswith(_HEADER):
+                return data
+        except _ERRORS:
+            pass
+        return None
     if not isinstance(token, _Snapshot):
         return None
     try:
