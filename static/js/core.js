@@ -232,8 +232,7 @@ BJ.renderLink = function (kind, d, el) {
   } else {
     const released = lk.released || d?.error === 'released';
     const status = released ? 'Released' : 'Disconnected';
-    const text = status + ' · Connect';
-    if (badge.textContent !== text) badge.textContent = text;
+    if (badge.textContent !== status) badge.textContent = status;
     badge.className = 'badge instrument-link offline';
     badge.title = name + ' ' + status.toLowerCase() + '. Review only. Click for connection options.';
   }

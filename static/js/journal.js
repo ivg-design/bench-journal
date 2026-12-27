@@ -197,7 +197,7 @@ function renderChecklist() {
   $('ckBody').innerHTML = html;
   if (!has) $('ckBody').querySelectorAll('input,button:not([data-copy])').forEach((el) => { el.disabled = true; });
   $('ckProgress').textContent = `${done}/${total} done${fails ? ` · ${fails} fail` : ''}`;
-  $('ckProgress').className = 'badge' + (fails ? ' real' : done === total ? ' ok' : '');
+  $('ckProgress').className = 'count' + (fails ? ' fail' : done === total ? ' ok' : '');
   for (const [id, v] of Object.entries(typed)) if ($(id)) $(id).value = v;
   if (focusId && $(focusId)) $(focusId).focus();
 }

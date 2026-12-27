@@ -27,6 +27,9 @@ an electrical connection. For the checklist UI, run `node tests/e2e_instruments.
 server as described above. To check scope controls during changing measurements, run
 `node tests/e2e_scope_layout.mjs http://127.0.0.1:8788` against a fresh emulator server.
 An optional second argument names an existing directory for screenshots at each window size.
+Run `node tests/e2e_control_sizes.mjs http://127.0.0.1:8788` to check control heights across
+the app, connection badge layout and access to Output Off. The test uses a read-only emulator tab.
+The shared control height is `--control-h` in `static/style.css`.
 Physical observations belong in a separate session.
 
 ## Rules
