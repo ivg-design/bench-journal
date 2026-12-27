@@ -33,7 +33,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 
 log = logging.getLogger("bench")
 
@@ -334,6 +334,9 @@ class Bench:
             v = c.get("volts") or []
             dt = c.get("dt_s") or 0
             full[name] = {"t": [k * dt for k in range(len(v))], "v": v}
+            raw = c.get("raw")
+            if raw and len(raw) == len(v) and all(type(x) is int and 0 <= x <= 255 for x in raw):
+                full[name]["span_counts"] = max(raw) - min(raw)
             step = max(1, math.ceil(len(v) / 1200))
             chans[name] = {"t": [round(k * dt, 12) for k in range(0, len(v), step)], "v": v[::step],
                            "vdiv": c.get("vdiv"), "samples": c.get("samples"), "dt_s": dt}

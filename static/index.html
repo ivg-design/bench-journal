@@ -15,6 +15,14 @@
 <link rel="stylesheet" href="/static/preflight.css?v=__BJ_VERSION__">
 </head>
 <body class="mode-all">
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <defs>
+    <symbol id="ic-release" viewBox="0 0 24 24"><path d="M2 15 12 3l10 12Z M2 20h20"/></symbol>
+    <symbol id="ic-popout" viewBox="0 0 24 24"><rect x="8" y="2" width="14" height="14" rx="2"/><path d="M5 8H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1"/></symbol>
+    <symbol id="ic-focus" viewBox="0 0 24 24"><path d="M13 3h8v8M11 21H3v-8M3 21 21 3"/></symbol>
+    <symbol id="ic-close" viewBox="0 0 24 24"><path d="m3 3 18 18M21 3 3 21"/></symbol>
+  </defs>
+</svg>
 <header class="bar">
   <h1 class="brand" title="Bench Journal __BJ_VERSION__">
     <img id="wordmark" src="/static/wordmark.svg?v=__BJ_VERSION__" alt="Bench Journal">
@@ -60,9 +68,11 @@
       <span class="pill" id="dpsOut">—</span>
       <span class="pill" id="dpsMode">—</span>
       <span class="pill" id="dpsProt">—</span>
-      <span class="grow"></span>
-      <button class="icon popout" data-popout="dps" aria-label="Open DPS-150 in its own window" title="Open in its own window" hidden>⧉</button>
-      <button class="icon focus" data-focus="dps" aria-label="Focus DPS-150" title="Focus (1)">⤢</button>
+      <span class="panel-actions">
+        <button class="icon" data-lk="release" aria-label="Release DPS-150 port" title="Release the port (output left as it is) so the DPS-150 app can use it" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-release"/></svg></button>
+        <button class="icon popout" data-popout="dps" aria-label="Open DPS-150 in its own window" title="Open in its own window" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-popout"/></svg></button>
+        <button class="icon focus" data-focus="dps" aria-label="Focus DPS-150" title="Focus (1)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
+      </span>
     </div>
     <div class="linkbar" id="dpsLink"></div>
     <div class="pbody dps-body">
@@ -127,9 +137,11 @@
       </div>
       <label class="toggle" title="Off: read-only. On: the controls send commands to the 2C23T. Off at every server start."><input type="checkbox" id="o2Ctl"><span>control</span></label>
       <span id="genAlert" hidden>Generator running <button class="btn sm off" id="genQuickStop" disabled>Stop generator</button></span>
-      <span class="grow"></span>
-      <button class="icon popout" data-popout="o2" aria-label="Open 2C23T in its own window" title="Open in its own window" hidden>⧉</button>
-      <button class="icon focus" data-focus="o2" aria-label="Focus 2C23T" title="Focus (2)">⤢</button>
+      <span class="panel-actions">
+        <button class="icon" data-lk="release" aria-label="Release 2C23T port" title="Release the port so Open2C23T can use it" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-release"/></svg></button>
+        <button class="icon popout" data-popout="o2" aria-label="Open 2C23T in its own window" title="Open in its own window" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-popout"/></svg></button>
+        <button class="icon focus" data-focus="o2" aria-label="Focus 2C23T" title="Focus (2)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
+      </span>
     </div>
     <div class="linkbar" id="o2Link"></div>
     <div class="pbody o2-body">
@@ -232,9 +244,10 @@
       <span class="badge" id="camBadge">off</span>
       <span class="pill rec" id="recPill" hidden>● REC <span id="recTime">0:00</span></span>
       <button class="calchip" id="calChip">—</button>
-      <span class="grow"></span>
-      <button class="icon popout" data-popout="cam" aria-label="Open microscope in its own window" title="Open in its own window" hidden>⧉</button>
-      <button class="icon focus" data-focus="cam" aria-label="Focus microscope" title="Focus (3)">⤢</button>
+      <span class="panel-actions">
+        <button class="icon popout" data-popout="cam" aria-label="Open microscope in its own window" title="Open in its own window" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-popout"/></svg></button>
+        <button class="icon focus" data-focus="cam" aria-label="Focus microscope" title="Focus (3)"><svg class="glyph" aria-hidden="true"><use href="#ic-focus"/></svg></button>
+      </span>
     </div>
     <div class="pbody cam-body">
       <div class="col main">
@@ -242,19 +255,20 @@
           <select id="camSel" aria-label="Microscope camera"><option value="">— camera —</option></select>
           <button class="btn sm" id="camStart">Start</button>
           <span class="tools" id="drawTools">
-            <button data-tool="select" class="on" aria-label="Select / move (S)" title="Select / move (S)">⬚</button>
-            <button data-tool="line" aria-label="Line / distance (L)" title="Line / distance (L)">╱</button>
-            <button data-tool="caliper" aria-label="Caliper (C)" title="Caliper (C)">⊢⊣</button>
-            <button data-tool="rect" aria-label="Rectangle W×H (R)" title="Rectangle W×H (R)">▭</button>
-            <button data-tool="circle" aria-label="Circle diameter (O)" title="Circle diameter (O)">◯</button>
-            <button data-tool="angle" aria-label="Angle (A)" title="Angle (A)">∠</button>
-            <button data-tool="text" aria-label="Text label (T)" title="Text label (T)">T</button>
-            <button data-tool="calibrate" aria-label="Calibrate: grid, ruler, two points or a preset; check (K)" title="Calibrate: grid, ruler, two points or a preset; check (K)">⇹</button>
-            <button data-tool="erase" aria-label="Eraser: click or drag across overlays to remove them (E)" title="Eraser: click or drag across overlays to remove them (E)">⌫</button>
+            <button data-tool="select" class="on" aria-label="Select / move (S)" title="Select / move (S)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7V2h5m3 0h4m3 0h5v5m0 3v4m0 3v5h-5m-3 0h-4m-3 0H2v-5m0-3v-4"/></svg></button>
+            <button data-tool="line" aria-label="Line / distance (L)" title="Line / distance (L)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 19 14-14"/><circle cx="4" cy="20" r="2"/><circle cx="20" cy="4" r="2"/></svg></button>
+            <button data-tool="caliper" aria-label="Caliper (C)" title="Caliper (C)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3v18M22 3v18M2 12h20"/></svg></button>
+            <button data-tool="rect" aria-label="Rectangle W×H (R)" title="Rectangle W×H (R)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="1"/></svg></button>
+            <button data-tool="circle" aria-label="Circle diameter (O)" title="Circle diameter (O)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg></button>
+            <button data-tool="angle" aria-label="Angle (A)" title="Angle (A)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M19 3 2 21h20m-9 0a11 11 0 0 0-3-8"/></svg></button>
+            <button data-tool="text" aria-label="Text label (T)" title="Text label (T)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V3h18v5m-9-5v18m-5 0h10"/></svg></button>
+            <button data-tool="calibrate" aria-label="Calibrate: grid, ruler, two points or a preset; check (K)" title="Calibrate: grid, ruler, two points or a preset; check (K)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h20v14H2Zm5 0v7m5-7v4m5-4v7"/></svg></button>
+            <button data-tool="erase" aria-label="Eraser: click or drag across overlays to remove them (E)" title="Eraser: click or drag across overlays to remove them (E)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="m2 15 13-13 7 7L9 22H22M2 15l7 7m-1-13 7 7"/></svg></button>
           </span>
-          <span class="grow"></span>
-          <button class="btn sm primary" id="snapBtn" disabled>Snapshot</button>
-          <button class="btn sm" id="recBtn" disabled>Record</button>
+          <span class="cam-actions">
+            <button class="btn sm primary" id="snapBtn" disabled>Snapshot</button>
+            <button class="btn sm" id="recBtn" disabled>Record</button>
+          </span>
         </div>
         <div class="video" id="camView">
           <video id="video" playsinline muted></video>
@@ -264,7 +278,7 @@
           <div class="legend" id="ovLegend"></div>
           <div class="calprompt" id="calPrompt" hidden></div>
           <div class="calpanel" id="calPanel" hidden>
-            <header title="Drag to move · double-click to put back"><b>Calibrate</b><span class="grow"></span><label class="toggle" title="Magnified inset next to the cursor"><input type="checkbox" id="cpLoupe" checked><span>loupe</span></label><button class="icon" id="calPanelClose" aria-label="Close calibration" title="Close (Esc)">✕</button></header>
+            <header title="Drag to move · double-click to put back"><b>Calibrate</b><span class="grow"></span><label class="toggle" title="Magnified inset next to the cursor"><input type="checkbox" id="cpLoupe" checked><span>loupe</span></label><button class="icon" id="calPanelClose" aria-label="Close calibration" title="Close (Esc)"><svg class="glyph" aria-hidden="true"><use href="#ic-close"/></svg></button></header>
             <div class="seg caltabs" id="calTabs"><button data-ct="grid">Grid</button><button data-ct="ruler">Ruler</button><button data-ct="two">Two-point</button><button data-ct="preset">Preset</button><button data-ct="check">Check</button></div>
             <section data-cp="grid">
               <p class="hint">Checkerboard or dot grid, whole target in view. Best accuracy; plane model when the camera looks at an angle.</p>
@@ -308,9 +322,9 @@
         <div class="group">
           <h3>Calibration</h3>
           <div class="calbox" id="calBox"></div>
-          <div class="row"><select id="calSel" aria-label="Calibration profile" title="Calibration profiles: ● fits the live camera/resolution"></select><button class="btn sm" id="calUse">Use</button><button class="btn sm" id="calDel" aria-label="Delete selected calibration" title="Delete the selected calibration">✕</button></div>
+          <div class="row"><select id="calSel" aria-label="Calibration profile" title="Calibration profiles: ● fits the live camera/resolution"></select><button class="btn sm" id="calUse">Use</button><button class="btn sm" id="calDel" aria-label="Delete selected calibration" title="Delete the selected calibration"><svg class="glyph" aria-hidden="true"><use href="#ic-close"/></svg></button></div>
           <div class="row"><button class="btn sm" id="calOpen" title="Grid, ruler, two-point or preset (K)">Calibrate…</button><button class="btn sm" id="calCheckBtn" title="Measure a known length: pass/fail and error %">Check</button></div>
-          <p class="hint">Calibrate with a grid, a ruler, two points or a preset (⇹ / K). Stored per camera and resolution with a name; the microscope's own zoom ring is invisible to software: pick the matching profile or recalibrate.</p>
+          <p class="hint">Calibrate with a grid, a ruler, two points or a preset (ruler / K). Stored per camera and resolution with a name; the microscope's own zoom ring is invisible to software: pick the matching profile or recalibrate.</p>
         </div>
         <div class="group">
           <h3>View</h3>
@@ -350,7 +364,7 @@
 <div id="compSrc" aria-hidden="true"></div>
 
 <aside id="drawer" aria-label="Journal" hidden>
-  <div class="dtabs"><button data-dtab="tl" class="on">Timeline</button><button data-dtab="ck">Checklist <span id="ckProgress" class="count">—</span></button><button data-dtab="sy">Project &amp; sync</button><span class="grow"></span><button class="icon" id="drawerClose" aria-label="Close journal" title="Close (J)">✕</button></div>
+  <div class="dtabs"><button data-dtab="tl" class="on">Timeline</button><button data-dtab="ck">Checklist <span id="ckProgress" class="count">—</span></button><button data-dtab="sy">Project &amp; sync</button><span class="grow"></span><button class="icon" id="drawerClose" aria-label="Close journal" title="Close (J)"><svg class="glyph" aria-hidden="true"><use href="#ic-close"/></svg></button></div>
   <div class="dpane" id="dTl">
     <div class="note-box"><textarea id="noteText" aria-label="Journal note" rows="2" placeholder="Note (⌘↩ to add)…"></textarea>
       <div class="row"><button class="btn primary sm" id="noteBtn">Add note</button><button class="btn sm" id="markBtn">Marker</button></div></div>

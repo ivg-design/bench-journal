@@ -183,25 +183,94 @@
   });
   dmmChart.plotEl.before(continuity);
   const parseVdivV = (lbl) => { const m = /^(\d+(?:\.\d+)?)\s*(M|MV|V)$/i.exec(String(lbl || '').trim()); return m ? (/^m/i.test(m[2]) ? +m[1] / 1000 : +m[1]) : null; };
+  // OpenScope full plot defaults. The user-adjusted positions on the LCD
+  // are absent from $SCOPE and $WAVE. Only move the view, never the samples.
+  const divisions = { x: 12, y: 8 };
+  const zeroShift = 28 / 190 * divisions.y;
   const scopeChart = new BJ.ChartBox($('cScope'), {
-    id: 'scope', time: false, frame: () => scopeFrame(),
-    series: [{ label: 'CH1', stroke: '#f0d04a', scale: 'v1' }, { label: 'CH2', stroke: '#5fb2f0', scale: 'v2' }],
-    scales: { v1: { unit: 'V', label: 'CH1', color: '#f0d04a' }, v2: { unit: 'V', label: 'CH2', color: '#5fb2f0' } },
-    axes: [{ scale: 'v1', unit: 'V', color: '#c9b04a' }, { scale: 'v2', unit: 'V', side: 1, color: '#5f9fd0' }],
-    yChoices: [{ key: 'ch1', label: 'CH1', scale: 'v1', series: 1, color: '#f0d04a' }, { key: 'ch2', label: 'CH2', scale: 'v2', series: 2, color: '#5fb2f0' }],
-    deviceY: (k) => { const s = (lastScope && lastScope.settings) || {}; const v = parseVdivV(k === 'v1' ? s.ch1_vdiv : s.ch2_vdiv); return v ? { vdiv: v } : null; },
+    id: 'scope', time: false, frame: scopeFrame, divisions, drawGrid: drawScopeGrid, drawReferences: drawScopeReferences,
+    series: [{ label: 'CH1', stroke: '#f0d04a', scale: 'v1' }, { label: 'CH2', stroke: '#26d7e7', scale: 'v2' }],
+    scales: { v1: { unit: 'V', label: 'CH1', color: '#f0d04a' }, v2: { unit: 'V', label: 'CH2', color: '#26d7e7' } },
+    axes: [{ scale: 'v1', unit: 'V', color: '#c9b04a' }, { scale: 'v2', unit: 'V', side: 1, color: '#40c5d4' }],
+    yChoices: [{ key: 'ch1', label: 'CH1', scale: 'v1', series: 1, color: '#f0d04a' }, { key: 'ch2', label: 'CH2', scale: 'v2', series: 2, color: '#26d7e7' }],
+    deviceY: (k) => {
+      const s = lastScope?.settings;
+      const vdiv = parseVdivV(k === 'v1' ? s?.ch1_vdiv : s?.ch2_vdiv);
+      return vdiv ? { vdiv, off: k === 'v1' ? zeroShift : -zeroShift } : null;
+    },
     markerText: (m) => `t ${BJ.tfmtScope(m.t)} CH1 ${BJ.sig(m.values.ch1_v, 4)} V`,
   });
-  // trigger level line on the scope (drawn with the markers)
-  const origDraw = scopeChart.drawMarks.bind(scopeChart);
-  scopeChart.drawMarks = (u) => {
-    origDraw(u);
-    const lv = trigVolts(); if (lv == null) return;
-    const y = u.valToPos(lv, (st.scope_state || {}).trigSrc === 2 ? 'v2' : 'v1', true); const { left, width } = u.bbox; const c = u.ctx;
-    c.save(); c.strokeStyle = '#e3a03a'; c.setLineDash([2, 3]); c.lineWidth = devicePixelRatio;
-    c.beginPath(); c.moveTo(left, y); c.lineTo(left + width, y); c.stroke();
-    c.fillStyle = '#e3a03a'; c.font = `${10 * devicePixelRatio}px Geist Mono`; c.fillText(`T ${BJ.sig(lv, 3)} V`, left + width - 70 * devicePixelRatio, y - 3); c.restore();
-  };
+
+  function drawScopeGrid(u) {
+    const { left, top, width: w, height: h } = u.bbox;
+    const c = u.ctx, px = devicePixelRatio;
+    if (w <= 0 || h <= 0) return;
+    c.save(); c.translate(left, top);
+    c.lineWidth = px;
+    const line = (x, y, x2, y2) => { c.moveTo(x, y); c.lineTo(x2, y2); };
+    c.strokeStyle = '#354351'; c.setLineDash([px, 3 * px]); c.beginPath();
+    for (let i = 1; i < divisions.x; i++) {
+      const x = w * i / divisions.x; if (i !== divisions.x / 2) line(x, 0, x, h);
+    }
+    for (let j = 1; j < divisions.y; j++) {
+      const y = h * j / divisions.y; if (j !== divisions.y / 2) line(0, y, w, y);
+    }
+    c.stroke(); c.setLineDash([]); c.strokeStyle = '#61798c'; c.beginPath();
+    line(0, h / 2, w, h / 2); line(w / 2, 0, w / 2, h);
+    for (const [n, span, horizontal] of [[divisions.x, w, true], [divisions.y, h, false]]) {
+      for (let i = 1; i < n * 5; i++) {
+        if (i % 5 && span / (n * 5) < 3 * px) continue;
+        const p = span * i / (n * 5), tick = (i % 5 ? 2 : 4) * px;
+        if (horizontal) line(p, h / 2 - tick, p, h / 2 + tick);
+        else line(w / 2 - tick, p, w / 2 + tick, p);
+      }
+    }
+    c.stroke(); c.restore();
+  }
+
+  function drawScopeReferences(u) {
+    const { left, top, width: w, height: h } = u.bbox;
+    const c = u.ctx, px = devicePixelRatio;
+    if (!u.data[0].length || w < 40 * px || h < 20 * px) return;
+    c.save(); c.beginPath(); c.rect(left, top, w, h); c.clip();
+    c.font = `600 ${11 * px}px Geist Mono, monospace`;
+    c.textBaseline = 'middle';
+    // Track the midpoint of the sample record even when zoomed/panned.
+    const xs = u.data[0], mid = u.valToPos((xs[0] + xs.at(-1)) / 2, 'x', true);
+    if (mid >= left && mid <= left + w) {
+      c.fillStyle = '#dce6ef'; c.beginPath(); c.moveTo(mid - 6 * px, top);
+      c.lineTo(mid, top + 7 * px); c.lineTo(mid + 6 * px, top); c.fill();
+      c.fillText('mid', mid + 8 * px, top + 7 * px);
+    }
+    let lastY = -Infinity;
+    for (const ch of [1, 2]) {
+      if (!u.series[ch].show || !u.data[ch]?.some(Number.isFinite)) continue;
+      const k = 'v' + ch;
+      const y = u.valToPos(0, k, true);
+      const color = scopeChart.o.scales[k].color;
+      const lv = trigVolts();
+      if (st.scope_state?.trigSrc === ch && st.scope_state.trigMode !== 3 && lv != null) {
+        const ty = u.valToPos(lv, k, true);
+        if (ty >= top && ty <= top + h) {
+          c.strokeStyle = c.fillStyle = color;
+          c.lineWidth = px; c.setLineDash([5 * px, 4 * px]);
+          c.beginPath(); c.moveTo(left, ty); c.lineTo(left + w, ty); c.stroke();
+          c.textAlign = 'right';
+          c.fillText(`T ${st.scope_state.trigEdge ? '↓' : '↑'} ${BJ.sig(lv, 3)} V`, left + w - 5 * px, ty + (ty < top + 16 * px ? 10 : -10) * px);
+        }
+      }
+      if (!(y >= top && y <= top + h)) continue;
+      const x = left + (Math.abs(y - lastY) < 19 * px ? 27 : 2) * px;
+      const cy = Math.max(top + 9 * px, Math.min(top + h - 9 * px, y));
+      c.fillStyle = color; c.beginPath();
+      c.moveTo(x, cy - 8 * px); c.lineTo(x + 15 * px, cy - 8 * px);
+      c.lineTo(x + 22 * px, y); c.lineTo(x + 15 * px, cy + 8 * px);
+      c.lineTo(x, cy + 8 * px); c.fill();
+      c.textAlign = 'center'; c.fillStyle = '#091217'; c.fillText(String(ch), x + 8 * px, cy);
+      lastY = y;
+    }
+    c.restore();
+  }
 
   function scopeFrame() {
     const sc = lastScope; if (!sc || !sc.ok) return null;
@@ -236,9 +305,7 @@
     $('o2Ctl').checked = !!d.o2_control; gate();
   });
 
-  const rel = document.createElement('button');
-  rel.className = 'icon'; rel.dataset.lk = 'release'; rel.title = 'Release the port so Open2C23T can use it'; rel.textContent = '⏏'; rel.hidden = true;
-  document.querySelector('#pO2 .ph .grow').after(rel);
+  const rel = document.querySelector('#pO2 .ph [data-lk=release]');
 
   // Keep both charts mounted. Switching the instrument must not reset a
   // session window, cursor, marker or held DMM trace.
@@ -381,7 +448,7 @@
       if (document.activeElement !== $('trMode')) $('trMode').value = ss?.trigMode ?? '';
       if (document.activeElement !== $('trSrc')) $('trSrc').value = ss?.trigSrc ?? '';
       if (document.activeElement !== $('trLevel')) $('trLevel').value = ss?.trigLevel ?? 128;
-      const tv = trigVolts(); $('trLevelV').textContent = tv == null ? '—' : `${BJ.sig(tv, 3)} V (${ss.trigLevel})`;
+      const tv = trigVolts(); $('trLevelV').textContent = tv == null ? 'Unavailable over USB' : `${BJ.sig(tv, 3)} V (${ss.trigLevel})`;
       $('scTb').textContent = fmtTb(parseTbNs(lb.timebase)); $('scV1').textContent = fmtVd(vdMv(lb.ch1_vdiv));
       $('scRun').textContent = (ss?.running ?? lb.running) ? 'Stop' : 'Run';
     }
@@ -401,7 +468,11 @@
     if (!sc.ok) { lastScope = null; scopeChart.render(); renderMeas(); $('scInfo').textContent = `${sc.error}: ${sc.message}`; return; }
     lastScope = sc;
     const s = sc.settings || {};
-    $('scInfo').textContent = `TB ${s.timebase} · CH1 ${s.ch1_vdiv}/div` + (s.ch2_enabled ? ` · CH2 ${s.ch2_vdiv}/div` : '') + (s.running === false ? ' · STOP' : '');
+    const labels = [`TB ${fmtTb(parseTbNs(s.timebase))}/div`];
+    for (const ch of [1, 2]) if (s['ch' + ch + '_enabled']) labels.push(`CH${ch} ${fmtVd(vdMv(s['ch' + ch + '_vdiv']))}/div`);
+    if (s.running != null) labels.push(s.running ? 'RUN' : 'STOP');
+    $('scInfo').textContent = labels.join(' · ');
+    $('scInfo').title = 'Device settings. Numbered tags show channel zero at the default LCD positions. Mid marks the record midpoint. Custom device positions are unavailable over USB.';
     scopeChart.render();
     renderMeas();
   }
@@ -456,7 +527,8 @@
       const [n, uu0] = u === '%' ? [x.v == null ? '—' : x.v.toFixed(1), '%'] : eng(x.v, u);
       const uu = x.v == null ? '' : uu0;
       let why = '';
-      if (x.v == null && (k === 'rise' || k === 'fall') && c[k + '_unresolved']) why = ' title="edges are faster than the sample interval: not resolvable"';
+      if (x.v == null && c.timing_unresolved && ['freq', 'period', 'duty_pos', 'duty_neg', 'rise', 'fall'].includes(k)) why = ' title="Timing unavailable. The visible waveform spans fewer than three ADC counts."';
+      else if (x.v == null && (k === 'rise' || k === 'fall') && c[k + '_unresolved']) why = ' title="edges are faster than the sample interval: not resolvable"';
       else if (x.v == null && ['freq', 'period', 'duty_pos', 'duty_neg'].includes(k)) why = ' title="needs at least two full cycles in the frame"';
       else if (x.src === 'fw' && x.alt != null) why = ` title="from the firmware ($SCOPE); computed from the waveform: ${eng(x.alt, u).join(' ')}"`;
       return `<div class="mr"${why}><span class="ml">${l}</span><span class="mv">${n}</span><span class="mu">${uu}</span><span class="ms ${x.src}">${x.src}</span></div>`;
@@ -487,6 +559,9 @@
       if (el.id === 'mStatReset') return;
       el.disabled = !on || !!el.closest('[hidden]');
     });
+    if (on && !st.scope_state) {
+      document.querySelectorAll('.ctl-scope :is([data-sc=single], [data-sc=auto], [data-coup], [data-edge], #trMode, #trSrc, #trLevel)').forEach(el => { el.disabled = true; });
+    }
     if (st.gen?.running !== false) $('genRun').disabled = true;
   }
   $('o2Ctl').onchange = async (e) => {

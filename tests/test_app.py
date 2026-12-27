@@ -287,6 +287,24 @@ async def test_capture_measures_saved_frame_and_errors_clear_history(api):
     assert b.scope_full == {}
 
 
+@pytest.mark.parametrize("field", ["channels", "capture_channels"])
+@pytest.mark.parametrize("span", [1, 2, 3])
+async def test_low_adc_span_preserves_volts_without_spurious_timing(field, span):
+    raw = ([132] * 5 + [132 + span] * 5) * 30
+    volts = [round((sample - 128) * .01885, 4) for sample in raw]
+    reply = {field: {"ch1": {"raw": raw, "volts": volts, "dt_s": .00001}},
+             "scope": {"ch1_enabled": True, "ch1_vpp_v": 1.547, "ch1_freq_hz": 0}}
+    _, _, meas = app.Bench.scope_data(reply)
+    calc = meas["ch1"]["calc"]
+    assert meas["ch1"]["fw"]["vpp"] == 1.547
+    assert calc["vpp"] == pytest.approx(max(volts) - min(volts))
+    if span < 3:
+        assert calc["timing_unresolved"] and calc["cycles"] == 0
+        assert all(calc[k] is None for k in ("freq", "period", "duty_pos", "duty_neg", "rise", "fall"))
+    else:
+        assert calc["freq"] == pytest.approx(10000)
+
+
 async def test_no_false_off_confirmation(api):
     c, b = api
     b.dps.backend.call.return_value = {"ok": True}

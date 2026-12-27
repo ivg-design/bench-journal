@@ -330,11 +330,48 @@ try {
   await page.waitForFunction((sc) => { const c = eval(sc); return document.querySelector('#cScope .zbadge').hidden && Math.abs(c.zoomFactor() - 1) < 0.01; }, { timeout: 5000 }, SC).catch(() => {});
   const rs2 = await ev((sc) => { const c = eval(sc); const f = c.o.frame(); return { min: c.u.scales.x.min, max: c.u.scales.x.max, f0: f[0][0], f1: f[0][f[0].length - 1], badge: !document.querySelector('#cScope .zbadge').hidden, btxt: document.querySelector('#cScope .zbadge').textContent, ym: Object.keys(c.yManual), yv: Object.keys(c.yView) }; }, SC);
   check('Reset restores the full record range', near(rs2.min, rs2.f0, 1e-9) && near(rs2.max, rs2.f1, 1e-9) && !rs2.badge, `${rs2.min}…${rs2.max} (record ${rs2.f0}…${rs2.f1}), badge ${rs2.badge ? `shown “${rs2.btxt}”` : 'hidden'}, yManual [${rs2.ym}], yView [${rs2.yv}]`);
+  const grid = await ev(() => {
+    const c = BJ.charts.scope, u = c.u;
+    const zero = k => u.valToPos(0, k) / u.over.clientHeight;
+    const ticks = u.axes.map((a, i) => a.splits(u, i, u.scales[a.scale].min, u.scales[a.scale].max).length);
+    const snap = c.cur.snap; c.cur.snap = 'grid';
+    const {min, max} = u.scales.v1;
+    const snapped = (c.snapValue('y1', min + 0.4 * (max - min)) - min) / (max - min);
+    c.cur.snap = snap;
+    return { zeros: [zero('v1'), zero('v2')], ticks, snapped };
+  });
+  check('12 × 8 divisions, split channel zeros and snap to visible Y grid', grid.ticks.join() === '13,9,9' &&
+    near(grid.zeros[0], 0.5 - 28 / 190, 0.003) && near(grid.zeros[1], 0.5 + 28 / 190, 0.003) && near(grid.snapped, 3 / 8, 1e-8), JSON.stringify(grid));
+  const icons = await ev(() => [...document.querySelectorAll('#pO2 .panel-actions .icon, #cScope .chart-actions button')]
+    .filter(b => b.offsetWidth).map(b => [b.offsetWidth, b.offsetHeight, b.querySelector('svg')?.getBoundingClientRect().width]));
+  check('large panel and chart icons', icons.length >= 7 && icons.every(([w, h, i]) => w >= 34 && h >= 34 && i >= 24), JSON.stringify(icons));
+  const zoom = await ev(async () => {
+    const c = BJ.charts.scope, plot = document.getElementById('cScope');
+    const idle = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const span = () => c.u.scales.v1.max - c.u.scales.v1.min;
+    const slide = (axis, n) => {
+      const slider = plot.querySelector('[data-zoom=' + axis + ']');
+      slider.value = n; slider.dispatchEvent(new Event('input', {bubbles: true}));
+      return [...slider.list.options].map(o => +o.value);
+    };
+    const s = span(), start = {...c.cur};
+    const marks = [slide('x', 15), slide('y', 5)];
+    await idle();
+    const factors = [c.zoomFactor(), s / span()];
+    plot.querySelector('[data-c=yin]').click(); await idle(); factors.push(s / span());
+    plot.querySelector('[data-c=yout]').click(); await idle(); factors.push(s / span());
+    slide('x', 1); await idle(); factors.push(c.zoomFactor(), s / span());
+    plot.querySelector('[data-c=vreset]').click(); await idle(); factors.push(s / span());
+    return { marks, factors, stable: ['x1','x2','y1','y2'].every(k => start[k] === c.cur[k]) };
+  });
+  check('independent X/Y sliders, 5× stops, Y buttons and reset preserve cursor values', zoom.stable &&
+    zoom.marks.every(m => m.length >= 5 && m.every((n, i) => n === 5 * (i + 1))) &&
+    zoom.factors.every((n, i) => near(n, [15,5,10,5,1,5,1][i], 0.001)), JSON.stringify(zoom));
   // view V/div (display only) changes the display, not the device
   const dev0 = (await state()).o2.status.scope_state.vdiv1;
   await page.click('#cScope [data-vk=v1][data-vd="-1"]'); await sleep(300);
   const yr1 = await ev(() => [BJ.charts.scope.u.scales.v1.min, BJ.charts.scope.u.scales.v1.max]);
-  check('view V/div + (display only): CH1 scale ±2 V, device V/div unchanged', near(yr1[0], -2, 1e-9) && near(yr1[1], 2, 1e-9) && (await state()).o2.status.scope_state.vdiv1 === dev0, JSON.stringify(yr1));
+  check('view V/div + keeps the CH1 zero position and leaves device V/div unchanged', near(yr1[1] - yr1[0], 4, 1e-9) && near(yr1[1] / 4, 0.5 - 28 / 190, 1e-9) && (await state()).o2.status.scope_state.vdiv1 === dev0, JSON.stringify(yr1));
   await page.click('#cScope [data-c=vreset]'); await sleep(300);
   await page.click('#cScope [data-cm=x]'); await sleep(300); await shot('scope-cursors-x.png');
   await page.click('#cScope [data-cm=y]'); await sleep(300); await shot('scope-cursors-y.png');

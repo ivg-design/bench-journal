@@ -1132,18 +1132,43 @@ class O2C23TDirect:
             return {"dmm_state": st}
         raise Refusal("bad_request", "dmmset func FUNC | hold 1|0|toggle | rel 1|0|toggle")
 
+    async def _scope_readback(self, *, required=False):
+        # Some firmware only streams $SCOPE. Keep the full reply window for
+        # extended controls and devices that have answered SCOPE:STATE? before.
+        previous = self.t["scopeState"]
+        timeout = 2.0 if required or previous else STATUS_PROBE_TIMEOUT_S
+        line = await self._query_state("SCOPE:STATE?", "$SCOPESTATE,", timeout=timeout)
+        if self._current_mode() != "SCOPE":
+            raise Refusal("no_state", "the device is not in scope mode")
+        if not line:
+            # A pre-write reply must not reappear in status as confirmation.
+            # Keep any late reply the reader has accepted in the meantime.
+            with self._tlock:
+                if self.t["scopeState"] is previous:
+                    self.t["scopeState"] = None
+            if not required:
+                return None
+        state = parse_scope_state(line) if line else None
+        if not state:
+            raise Refusal("no_state", "no valid $SCOPESTATE for this control")
+        return state
+
+    async def _fresh_scope(self, since, timeout=1.0):
+        # _on_line only dispatches valid headers. A header may already have
+        # arrived while we were waiting for an optional SCOPE:STATE? reply.
+        sc = self.t["scope"]
+        if not sc or sc["_at"] < since:
+            await self._wait_for(lambda l: l.startswith("$SCOPE,"), timeout)
+            sc = self.t["scope"]
+        if self._current_mode() != "SCOPE" or not sc or sc["_at"] < since:
+            raise Refusal("no_state", "no fresh $SCOPE settings in scope mode")
+        return sc
+
     async def _scopeset(self, req):
         what = str(req.get("what") or "").lower()
 
         def step(v):
             return v if v in ("+", "-") else None
-
-        async def state0():
-            # A panel change may have invalidated cached trigger fields.
-            line = await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
-            if not line or not self.t["scopeState"]:
-                raise Refusal("no_state", "no valid $SCOPESTATE (is the device in scope mode?)")
-            return self.t["scopeState"]
 
         check = None
         if what == "run":
@@ -1153,9 +1178,10 @@ class O2C23TDirect:
             cmd = "SCOPE:STOP"
             check = lambda s: not s["running"]  # noqa: E731
         elif what == "auto":
+            await self._scope_readback(required=True)
             cmd = "SCOPE:AUTO"
         elif what == "single":
-            st0 = await state0()
+            st0 = await self._scope_readback(required=True)
             await self._send(f"SCOPE:TRIG:2,{st0['trigSrc']},{st0['trigEdge']},{st0['trigLevel']}")
             await asyncio.sleep(0.12)
             cmd = "SCOPE:RUN"
@@ -1168,6 +1194,9 @@ class O2C23TDirect:
                 key, prefix, parse, name, target, eg = f"ch{ch}_vdiv", f"SCOPE:CH{ch}:", parse_vdiv_mv, f"CH{ch} V/div", target_mv(req.get("value")), "500mV"
             d = step(req.get("value"))
             if d:
+                before = parse((await self._fresh_scope(time.time()))[key])
+                if before is None:
+                    raise Refusal("no_state", f"{name}: cannot read the device's label")
                 cmd = prefix + d
             elif target is None or not math.isfinite(target) or target <= 0:
                 raise Refusal("range", f"{name}: give + or - for one step, or a value with its unit such as {eg} "
@@ -1177,6 +1206,7 @@ class O2C23TDirect:
         elif what == "coup":
             ch = _int_in(req.get("ch"), 1, 2, "ch")
             dc = _int_in(req.get("value"), 0, 1, "coupling (1 = DC)")
+            await self._scope_readback(required=True)
             cmd = f"SCOPE:COUP:{ch},{dc}"
             check = lambda s: int(s[f"coup{ch}"]) == dc  # noqa: E731
         elif what == "ch":
@@ -1189,7 +1219,7 @@ class O2C23TDirect:
             sr = None if req.get("src") is None else _int_in(req["src"], 1, 2, "trigger source")
             e = None if req.get("edge") is None else _int_in(req["edge"], 0, 1, "edge (0 rising, 1 falling)")
             lv = None if req.get("level") is None else _int_in(req["level"], 0, 255, "trigger level (raw)")
-            base = await state0() if None in (m, sr, e, lv) else None
+            base = await self._scope_readback(required=True)
             m = base["trigMode"] if m is None else m
             sr = base["trigSrc"] if sr is None else sr
             e = base["trigEdge"] if e is None else e
@@ -1199,38 +1229,43 @@ class O2C23TDirect:
         else:
             raise Refusal("bad_request", "scopeset run|stop|single|auto | tb +|-|VALUE | vdiv CH +|-|VALUE | "
                                          "coup CH 0|1 | ch CH 0|1 | trig [mode M] [src S] [edge E] [level L]")
+        if self._current_mode() != "SCOPE":
+            raise Refusal("no_state", "the device is not in scope mode")
         await self._send(cmd)
+        sent_at = time.time()
         await asyncio.sleep(0.15)
-        line = await self._query_state("SCOPE:STATE?", "$SCOPESTATE,")
-        if not line:
-            raise Refusal("timeout", "no $SCOPESTATE reply within 2 s")
-        st = self.t["scopeState"]
-        if not st or (check and not check(st)):
-            raise Refusal("no_confirm", f"device state after {cmd}: {line}")
-        if what in ("tb", "vdiv"):      # the label follows in the next $SCOPE line
-            await self._wait_for(lambda l: l.startswith("$SCOPE,"), 1.0)
-        return {"sent": cmd, "scope_state": st, "settings": self._scope_labels()}
+        st = await self._scope_readback(required=what in ("single", "auto", "coup", "trig"))
+        if st and check and not check(st):
+            raise Refusal("no_confirm", f"$SCOPESTATE does not confirm {cmd}")
+        if what in ("tb", "vdiv"):
+            sc = await self._fresh_scope(sent_at)
+            if parse(sc[key]) == before:  # a header in transit can still carry the old label
+                sc = await self._fresh_scope(time.time())
+            if parse(sc[key]) in (None, before):
+                raise Refusal("no_confirm", f"no change in {name} after {cmd}")
+        elif st is None:
+            sc = await self._fresh_scope(sent_at)
+            confirmed = sc[f"ch{ch}_enabled"] == en if what == "ch" else check(sc)
+            if not confirmed:
+                raise Refusal("no_confirm", f"$SCOPE does not confirm {cmd}")
+        else:
+            sc = self.t["scope"] or {}
+        return {"sent": cmd, "scope_state": st, "settings": self._scope_labels(sc, st)}
 
-    def _scope_labels(self):
-        """Timebase and V/div as the device labels them in $SCOPE (e.g. 1M, 500U; 1V, 500M)."""
-        sc = self.t["scope"] or {}
-        return {"timebase": sc.get("timebase"), "ch1_vdiv": sc.get("ch1_vdiv"), "ch2_vdiv": sc.get("ch2_vdiv")}
+    @staticmethod
+    def _scope_labels(sc, st):
+        """Keep extended state separate from the fields confirmed by $SCOPE."""
+        keys = ("timebase", "ch1_vdiv", "ch2_vdiv")
+        if st is None:
+            keys += ("running", "ch1_enabled", "ch2_enabled")
+        return {k: sc.get(k) for k in keys}
 
     async def _step_to(self, key, prefix, parse, target, name, asked):
         """Timebase or V/div to a value, using only the step commands the Open2C23T client sends: step, read the
         label the device reports in $SCOPE, repeat. Nothing is assumed about which settings the device has: a
         value it does not offer is refused where the stepping stops or jumps over it."""
-        def label():
-            sc = self.t["scope"]
-            return sc.get(key) if sc else None
-
-        async def next_frame(t=1.0):
-            return await self._wait_for(lambda l: l.startswith("$SCOPE,"), t)
-
-        if not await next_frame(1.5):
-            raise Refusal("no_state", f"{name}: the device is not sending $SCOPE settings (is it in scope mode?); "
-                                      "step with + / - instead")
-        cur = label()
+        since = time.time()
+        cur = (await self._fresh_scope(since, 1.5))[key]
         cur_v = parse(cur or "")
         if cur_v is None:
             raise Refusal("no_state", f"{name}: cannot read the device's label {cur!r}")
@@ -1240,12 +1275,11 @@ class O2C23TDirect:
                 raise Refusal("range", f"{name}: {asked} not reached in 40 steps (now {cur})")
             before, before_v = cur, cur_v
             await self._send(prefix + d)
+            since = time.time()
             sent.append(prefix + d)
             await asyncio.sleep(0.15)
             for _ in range(3):                       # a line already on its way may still carry the old label
-                if not await next_frame():
-                    break
-                cur = label()
+                cur = (await self._fresh_scope(time.time()))[key]
                 if cur != before:
                     break
             cur_v = parse(cur or "")
@@ -1261,9 +1295,11 @@ class O2C23TDirect:
                 if flipped:
                     raise Refusal("range", f"{name}: {asked} cannot be reached (now {cur})")
                 d, flipped = ("-" if d == "+" else "+"), True
-        if not await self._query_state("SCOPE:STATE?", "$SCOPESTATE,") or not self.t["scopeState"]:
-            raise Refusal("no_confirm", "no valid $SCOPESTATE after stepping")
-        return {"sent": sent, "steps": len(sent), "value": cur, "scope_state": self.t["scopeState"], "settings": self._scope_labels()}
+        st = await self._scope_readback()
+        sc = await self._fresh_scope(since)
+        if parse(sc[key]) != target:
+            raise Refusal("no_confirm", f"{name} changed after stepping to {asked}")
+        return {"sent": sent, "steps": len(sent), "value": sc[key], "scope_state": st, "settings": self._scope_labels(sc, st)}
 
     async def _gen(self, req):
         a = str(req.get("action") or "").lower()

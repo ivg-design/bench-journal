@@ -22,9 +22,7 @@
   });
 
   // release button in the header (direct driver, connected)
-  const rel = document.createElement('button');
-  rel.className = 'icon'; rel.dataset.lk = 'release'; rel.title = 'Release the port (output left as it is) so the DPS-150 app can use it'; rel.textContent = '⏏'; rel.hidden = true;
-  document.querySelector('#pDps .ph .grow').after(rel);
+  const rel = document.querySelector('#pDps .ph [data-lk=release]');
 
   let preparing = false, linkVersion = 0;
   BJ.on('dps', ({ dps: d, replay }) => {

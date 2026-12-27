@@ -407,9 +407,13 @@ def c_meter(a):
         r = post("/api/o2/scope", body)
         ss = r.get("scope_state") or {}
         lb = r.get("settings") or {}
+        running = ss.get("running", lb.get("running"))
+        acquisition = "running" if running is True else "stopped" if running is False else "run state unknown"
+        trigger = (f"trig mode {ss.get('trigMode')} src {ss.get('trigSrc')} edge {ss.get('trigEdge')} level {ss.get('trigLevel')}"
+                   if ss else "trigger unknown")
         emit(r, f"scope {' '.join(args)} → TB {scope_label(lb.get('timebase'))}, CH1 {scope_label(lb.get('ch1_vdiv'), True)}/div, CH2 {scope_label(lb.get('ch2_vdiv'), True)}/div, "
                 + (f"{r['steps']} step(s), " if r.get("steps") is not None else "") +
-                f"trig mode {ss.get('trigMode')} src {ss.get('trigSrc')} edge {ss.get('trigEdge')} level {ss.get('trigLevel')}, {'running' if ss.get('running') else 'stopped'}")
+                f"{trigger}, {acquisition}")
     elif op == "gen":
         what = args[0] if args else "state"
         if args and len(args) != (1 if what.lower() in ("state", "run", "on", "stop", "off") else 2):

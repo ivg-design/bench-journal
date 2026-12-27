@@ -58,10 +58,18 @@ server starts. The mode buttons send commands to the instrument. Following the d
   - **Timebase and V/div:** the − and + buttons change them one step at a time. Picking a value from the list
     steps the device there. The list is a plain 1-2-5 series; a value the device does not have is refused with
     the setting it stopped at.
-  - **Trigger:** mode, source, edge and level; the level line is drawn on the trace.
+  - The **12 × 8 grid** has five ticks per division. The top arrow marks the midpoint of the captured
+    record. Each numbered tag marks that channel's zero volts. The default spacing follows the full
+    OpenScope display. If you moved a trace on the instrument, match it with the channel position
+    slider in View. The USB waveform stream omits those custom positions.
+  - **Trigger** shows the level on the source channel when reported. Some firmware, including
+    v2026.12.10, omits extended status. In that case the app marks the trigger unavailable and disables
+    the controls that require extended status. Use the device screen to check trigger and coupling.
   - **Measurements:** per channel: Vpp, Vrms, Vavg, Vmax, Vmin, frequency, period, duty ±, rise and fall. Each value
     is tagged **fw** (from the device) or **calc** (computed from the frame), and shows "—" when it can't be
-    measured. In All view they are compact rows.
+    measured. With raw samples available, the app skips calculated timing for traces spanning fewer than
+    three ADC counts. Firmware Vpp can cover a longer record than the 300 visible points.
+    In All view the measurements are compact rows.
 - **Signal generator:** the header shows the output state, waveform, frequency, amplitude setting,
   duty cycle and calculated period. The preview draws ideal square, sine, triangle, sawtooth and DC
   shapes from the settings. Use the oscilloscope to measure the actual signal. A missing readback
@@ -73,8 +81,11 @@ server starts. The mode buttons send commands to the instrument. Following the d
 ## Charts (DPS, DMM, scope)
 - **Window:** 10 s, 1 min, 5 min, 15 min or the whole session.
 - **Y axis:** auto or manual per trace. On the scope, a view V/div zooms the display without changing the device.
-- **Zoom:** drag or wheel to zoom, Shift-drag to pan, ⟲ to follow live again. The range strip under the chart shows
-  where you are in the record (a mini-map).
+- In **View**, use the X and Y −/+ buttons or drag each zoom slider independently. The sliders run from
+  1× to 50× with stops every 5×. X changes the time span and Y changes the vertical scale.
+  The separate position slider and mini-map move through the record. Wheel zooms X, Shift-wheel
+  zooms Y and Shift-drag pans. Reset restores both axes. These controls leave acquisition settings
+  and cursor values unchanged.
 - **Hold:** ⏸ or `H` freezes the view while logging continues.
 - **Markers:** click in ⌖ mode, or hover and press `M`. Each one records its values. The strip shows the last two
   markers' Δt, ΔV, ΔI, ΔP (1/Δt on the scope).

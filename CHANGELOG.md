@@ -6,6 +6,17 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.5 - 2026-12-27
+### Changed
+- The oscilloscope now shows a 12 × 8 grid, center axes, the record midpoint and numbered zero markers at the default OpenScope channel positions. Trigger annotations require device readback.
+- Charts have independent X and Y zoom buttons and sliders with detents every 5×. Pan and per-channel position controls remain separate.
+- Enlarged panel, chart and microscope icons and their click targets.
+
+### Fixed
+- The 2C23T driver can confirm timebase, volts per division, channel enable and run status from fresh USB frames on firmware without extended status. Unverified trigger and coupling settings remain unavailable.
+- The desktop window now reconnects if WebKit returns to the startup screen while the server is running.
+- Scope samples spanning fewer than three ADC counts no longer generate spurious frequency, duty cycle or edge estimates. Voltage measurements and firmware readouts remain visible.
+
 ## 0.4.4 - 2026-12-27
 ### Changed
 - The 2C23T now follows the device with dedicated multimeter, oscilloscope and signal generator views. The generator shows its reported settings, output state and a calculated preview for supported shapes.

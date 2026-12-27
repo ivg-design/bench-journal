@@ -385,6 +385,128 @@ async def test_scopeset_tb_vdiv(dev, emu):
     assert all(l[10:] in ("+", "-") for l in sent if l.startswith(("SCOPE:CH1:", "SCOPE:CH2:")))
 
 
+@pytest_asyncio.fixture
+async def scope_without_state(dev, monkeypatch):
+    """Keep the PTY's real $SCOPE stream, but simulate firmware without SCOPE:STATE?."""
+    query = dev._query_state
+
+    async def missing_state(q, prefix, timeout=2.0):
+        if q == "SCOPE:STATE?":
+            return None
+        return await query(q, prefix, timeout=timeout)
+
+    monkeypatch.setattr(dev, "_query_state", missing_state)
+    await to_scope(dev)
+    assert dev.t["scopeState"] is None
+    return dev
+
+
+@pytest.mark.asyncio
+async def test_scopeset_confirms_streamed_settings_without_state(scope_without_state, emu):
+    dev = scope_without_state
+    for request, key, expected in [
+        ({"what": "tb", "value": "200us"}, "timebase", "200U"),
+        ({"what": "tb", "value": "200us"}, "timebase", "200U"),
+        ({"what": "vdiv", "ch": 1, "value": "500mV"}, "ch1_vdiv", "500M"),
+        ({"what": "tb", "value": "+"}, "timebase", "500U"),
+        ({"what": "vdiv", "ch": 1, "value": "-"}, "ch1_vdiv", "200M"),
+        ({"what": "ch", "ch": 2, "value": 1}, "ch2_enabled", True),
+        ({"what": "stop"}, "running", False),
+        ({"what": "run"}, "running", True),
+    ]:
+        before = dev.t["scope"]
+        r = await dev.call({"cmd": "scopeset", **request})
+        assert r["ok"] and r["scope_state"] is None, r
+        assert dev.t["scope"] is not before
+        assert r["settings"][key] == dev.t["scope"][key] == expected, r
+    assert dev.t["scope"]["ch2_enabled"] is True
+    assert [cmd for cmd in rx(emu) if cmd.startswith("SCOPE:")] == [
+        "SCOPE:TB:-", "SCOPE:TB:-", "SCOPE:CH1:-", "SCOPE:TB:+", "SCOPE:CH1:-",
+        "SCOPE:CH:2,1", "SCOPE:STOP", "SCOPE:RUN",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_scopeset_cannot_confirm_unreported_fields_without_state(scope_without_state, emu):
+    for request in [
+        {"what": "auto"},
+        {"what": "single"},
+        {"what": "coup", "ch": 1, "value": 0},
+        {"what": "trig", "level": 100},
+        {"what": "trig", "mode": 1, "src": 1, "edge": 1, "level": 100},
+    ]:
+        r = await scope_without_state.call({"cmd": "scopeset", **request})
+        assert not r["ok"] and r["error"] in ("no_state", "timeout", "no_confirm"), r
+    assert not any(cmd.startswith("SCOPE:") for cmd in rx(emu))
+
+
+@pytest.mark.asyncio
+async def test_scopeset_ignored_writes_not_confirmed_by_stream(scope_without_state, monkeypatch):
+    dev = scope_without_state
+
+    async def ignored(cmd):
+        pass
+
+    monkeypatch.setattr(dev, "_send", ignored)
+    for request in [
+        {"what": "tb", "value": "+"},
+        {"what": "vdiv", "ch": 2, "value": "-"},
+        {"what": "ch", "ch": 2, "value": 1},
+        {"what": "stop"},
+    ]:
+        r = await dev.call({"cmd": "scopeset", **request})
+        assert not r["ok"] and r["error"] == "no_confirm", r
+
+
+@pytest.mark.asyncio
+async def test_scopeset_wrong_mode_rejects_even_valid_stream(scope_without_state, emu):
+    dev = scope_without_state
+    dev._on_line("$MODE,DMM")  # PTY continues to stream valid $SCOPE headers
+    for request in ({"what": "run"}, {"what": "tb", "value": "1ms"}):
+        r = await dev.call({"cmd": "scopeset", **request})
+        assert not r["ok"] and r["error"] == "no_state", r
+    assert not any(cmd.startswith("SCOPE:") for cmd in rx(emu))
+
+
+@pytest.mark.asyncio
+async def test_scopeset_rejects_cached_scope_without_new_frame(scope_without_state, monkeypatch):
+    dev = scope_without_state
+    on_line = dev._on_line
+
+    def drop_frames(line):
+        if not line.startswith(("$SCOPE,", "$WAVE,")):
+            on_line(line)
+
+    monkeypatch.setattr(dev, "_on_line", drop_frames)
+    # Even a matching CH2 flag from before the command is not a read-back.
+    assert dev.t["scope"]["ch2_enabled"] is False
+    r = await dev.call({"cmd": "scopeset", "what": "ch", "ch": 2, "value": 0})
+    assert not r["ok"] and r["error"] in ("no_state", "timeout", "no_confirm"), r
+
+
+@pytest.mark.asyncio
+async def test_scopeset_missed_state_does_not_reuse_previous_reply(scope_without_state):
+    dev = scope_without_state
+    dev._on_line("$SCOPESTATE,1,1,1,1,0,1,0,0,1,0,128,1")
+    assert dev.t["scopeState"]["running"]
+    r = await dev.call({"cmd": "scopeset", "what": "stop"})
+    assert r["ok"] and r["scope_state"] is None and r["settings"]["running"] is False
+    assert (await dev.call({"cmd": "status"}))["scope_state"] is None
+
+
+@pytest.mark.asyncio
+async def test_scopeset_stream_cannot_override_extended_reply(dev, monkeypatch):
+    await to_scope(dev)
+
+    async def contradictory_state(*args, **kwargs):
+        return "$SCOPESTATE,1,1,1,1,0,1,0,0,1,0,128,1"
+
+    monkeypatch.setattr(dev, "_query_state", contradictory_state)
+    r = await dev.call({"cmd": "scopeset", "what": "stop"})
+    assert not r["ok"] and r["error"] == "no_confirm", r
+    assert await until(lambda: dev.t["scope"]["running"] is False)
+
+
 @pytest.mark.asyncio
 async def test_target_parsers():
     from drivers.o2c23t import target_mv, target_ns

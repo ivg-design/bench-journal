@@ -420,7 +420,11 @@
       const m = measureText(o, false, 0, 0, true);
       return `<li data-ov="${o.id}" class="${selSet.has(o.id) ? 'sel' : ''}" title="by ${BJ.esc(o.author)}${o.expires ? ' · expires' : ''}"><i style="background:${colorOf(o)}"></i>
         <span>${BJ.esc(o.kind)} ${BJ.esc(o.text || o.label || '')} <span class="m"${o.measure_warning ? ` title="${BJ.esc(o.measure_warning)}"` : ''}>${o.measure_warning ? '⚠ ' : ''}${BJ.esc(m)}</span> <span class="a">${BJ.esc(o.author)}</span></span>
-        <span><button data-lock="${o.id}" title="${o.locked ? 'unlock' : 'lock'}">${o.locked ? '🔒' : '🔓'}</button><button data-vis="${o.id}" title="show/hide">${o.visible === false ? '◌' : '●'}</button><button data-del="${o.id}" title="delete">🗑</button></span></li>`;
+        <span class="actions">
+          <button data-lock="${o.id}" title="${o.locked ? 'Unlock' : 'Lock'} overlay"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0${o.locked ? 'v3' : ''}M12 15v2"/></svg></button>
+          <button data-vis="${o.id}" title="${o.visible === false ? 'Show' : 'Hide'} overlay"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M1 12Q12-5 23 12Q12 29 1 12Z${o.visible === false ? 'M3 3l18 18' : ''}"/><circle cx="12" cy="12" r="3.5"/></svg></button>
+          <button data-del="${o.id}" title="Delete overlay"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h20M9 5V2h6v3M5 5l1 17h12l1-17M10 10v7m4-7v7"/></svg></button>
+        </span></li>`;
     }).join('');
   }
   $('ovList').addEventListener('click', async (e) => {

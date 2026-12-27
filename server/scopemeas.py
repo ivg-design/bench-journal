@@ -105,7 +105,13 @@ def channel_block(name, ch_data, settings, scope_state, frame_n):
         block["coupling"] = None if c is None else ("DC" if c else "AC")
     if not block["enabled"]:
         return block
-    block["calc"] = measure(ch_data.get("t"), ch_data.get("v"))
+    # At idle even a one-count change can repeatedly cross the midpoint.
+    # Keep all amplitude results and independent firmware readouts.
+    span_counts = ch_data.get("span_counts")
+    unresolved = span_counts is not None and span_counts < 3
+    block["calc"] = measure(ch_data.get("t"), ch_data.get("v"), min_span=math.inf if unresolved else None)
+    if unresolved:
+        block["calc"]["timing_unresolved"] = True
     f, vpp = (settings or {}).get(f"ch{k}_freq_hz"), (settings or {}).get(f"ch{k}_vpp_v")
     block["fw"] = {"freq": f if f else None, "vpp": vpp if vpp else None}
     return block

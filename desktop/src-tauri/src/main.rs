@@ -135,13 +135,23 @@ async fn snapshot(window: tauri::WebviewWindow, path: String) -> Result<serde_js
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![popout, close_popout, snapshot])
-        .setup(|app| {
-            let main = app.get_webview_window("main").expect("main window");
+        // WebKit can return to the bundled waiting page after the first
+        // navigation. Recheck the server on each visit to that page only.
+        .on_page_load(|view, page| {
+            if view.label() != "main" || !matches!(page.event(), tauri::webview::PageLoadEvent::Finished) {
+                return;
+            }
+            let splash = page.url().clone();
+            if !matches!(splash.scheme(), "tauri" | "http" | "https")
+                || !(splash.scheme() == "tauri" || splash.host_str() == Some("tauri.localhost"))
+            {
+                return;
+            }
+            let Some(main) = view.app_handle().get_webview_window("main") else { return };
             thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
                 let t0 = Instant::now();
                 let mut kicked = false;
-                while main.app_handle().get_webview_window("main").is_some() {
+                while main.url().ok().as_ref() == Some(&splash) {
                     if server_up() {
                         // BJ_EXTRA_QUERY (tests only), e.g. "&autocam=1"
                         let extra = std::env::var("BJ_EXTRA_QUERY").unwrap_or_default();
@@ -149,8 +159,14 @@ fn main() {
                         if let Some(query) = extra.strip_prefix('&') {
                             url.set_query(Some(&format!("shell=tauri&{query}")));
                         }
-                        match main.navigate(url) {
-                            Ok(()) => return,
+                        // Leave the splash out of the Back history. A successful
+                        // eval only queues navigation, so retry if it never leaves.
+                        let script = format!(
+                            "if (window.setStatus) location.replace({})",
+                            serde_json::to_string(url.as_str()).unwrap()
+                        );
+                        match main.eval(&script) {
+                            Ok(()) => {}
                             Err(e) => set_status(&main, &format!("Could not open the server: {e}")),
                         }
                         thread::sleep(Duration::from_secs(1));
@@ -167,7 +183,6 @@ fn main() {
                     thread::sleep(Duration::from_millis(1000));
                 }
             });
-            Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running Bench Journal");
