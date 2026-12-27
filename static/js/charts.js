@@ -255,7 +255,13 @@ class ChartBox {
     this.renderDelta(); this.renderStrips();
   }
   redraw() { if (this.u) { this.u.redraw(false, false); this.renderDelta(); this.renderStrips(); } }
-  zoomFactor() { const f = this.time ? this.defaultX() : this.fullX(); const s = this.u.scales.x; if (!f || s.min == null) return 1; return (f[1] - f[0]) / Math.max(1e-12, s.max - s.min); }
+  // uPlot commits setScale asynchronously. Read the requested range so
+  // rapid input never snaps the slider back to the previous frame.
+  zoomFactor() {
+    if (!this.xRange) return 1;
+    const f = this.defaultX();
+    return f ? (f[1] - f[0]) / Math.max(1e-12, this.xRange[1] - this.xRange[0]) : 1;
+  }
 
   onTool(e) {
     const b = e.target.closest('button'); if (!b || !this.el.contains(b)) return;
@@ -335,8 +341,9 @@ class ChartBox {
     }
   }
   zoomX(f, center) {
-    const s = this.u.scales.x; if (s.min == null) return;
-    const c = center ?? (s.min + s.max) / 2; const half = (s.max - s.min) / 2 * f;
+    const range = this.xRange || this.defaultX(); if (!range) return;
+    const [min, max] = range;
+    const c = center ?? (min + max) / 2; const half = (max - min) / 2 * f;
     this.setXRange(c - half, c + half);
   }
   setXRange(a, b) {
@@ -367,7 +374,9 @@ class ChartBox {
   }
   renderStrips() {
     if (!this.u) return;
-    const s = this.u.scales.x; const full = this.fullX();
+    const range = this.xRange || this.defaultX();
+    const s = range ? { min: range[0], max: range[1] } : this.u.scales.x;
+    const full = this.fullX();
     const zf = this.zoomFactor();
     const zb = this.tb.querySelector('.zbadge');
     for (const [axis, value] of [['x', zf], ['y', this.yZoom]]) {

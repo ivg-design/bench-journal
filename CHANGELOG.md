@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.6 - 2026-12-27
+### Changed
+- Keep X zoom responsive when several slider or button changes arrive before the chart repaints.
+
 ## 0.4.5 - 2026-12-27
 ### Changed
 - The oscilloscope now shows a 12 × 8 grid, center axes, the record midpoint and numbered zero markers at the default OpenScope channel positions. Trigger annotations require device readback.

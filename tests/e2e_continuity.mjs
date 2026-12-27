@@ -111,6 +111,38 @@ try {
   for (const frame of zoom.slice(1)) assert.match(frame.note, /No continuity/);
   console.log('PASS zoom and pan preserve the continuity track, plot height and cursor controls');
 
+  // Input and a live frame can arrive before uPlot has committed the last
+  // requested scale. No animation-frame waits between these increments.
+  const rapid = await page.evaluate(() => {
+    function exercise(chart) {
+      chart.resetView();
+      const slider = chart.vs.querySelector('[data-zoom=x]');
+      const positions = [];
+      for (let i = 0; i < 4; i++) {
+        slider.stepUp();
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        chart.render();
+        positions.push(slider.valueAsNumber);
+      }
+      chart.vs.querySelector('[data-c=xin]').click();
+      positions.push(slider.valueAsNumber);
+      chart.vs.querySelector('[data-c=xout]').click();
+      positions.push(slider.valueAsNumber);
+      chart.resetView();
+      positions.push(slider.valueAsNumber);
+      return positions;
+    }
+    const dmm = exercise(BJ.charts.dmm), prev = BJ.S.o2;
+    const settings = { timebase: '200U', ch1_enabled: true, ch1_vdiv: '500M', ch2_enabled: false };
+    BJ.emit('o2', { o2: { ...prev, status: { ...prev.status, mode: 'SCOPE', scope: settings, scope_state: null } } });
+    BJ.emit('scope', { scope: { ok: true, settings, channels: { ch1: { t: [0, 0.0012, 0.0024], v: [0, 1, 0] } } } });
+    const scope = exercise(BJ.charts.scope);
+    BJ.emit('o2', { o2: prev });
+    return [dmm, scope];
+  });
+  for (const positions of rapid) assert.deepEqual(positions, [2, 3, 4, 5, 10, 5, 1]);
+  console.log('PASS DMM and scope preserve rapid X slider and button changes before repaint');
+
   // Front-panel changes arrive as polls even while remote control is off.
   await page.evaluate(() => BJ.setView('o2'));
   const gen = { running: true, wave: 1, wave_name: 'square', freq_hz: 731, amp_v: 1.7, duty_pct: 37 };
