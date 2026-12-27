@@ -137,6 +137,7 @@
         <button class="mode" data-mode="dmm" aria-controls="dmmBlk">DMM</button><button class="mode" data-mode="scope" aria-controls="scopeBlk">Oscilloscope</button><button class="mode" data-mode="gen" aria-controls="genBlk">Signal generator</button>
       </div>
       <label class="toggle" title="Off: read-only. On: the controls send commands to the 2C23T. Off at every server start."><input type="checkbox" id="o2Ctl"><span>control</span></label>
+      <button class="btn sm" id="screenBtn" aria-label="Save 2C23T LCD screenshot" disabled>Save LCD</button>
       <span id="genAlert" hidden>Generator running <button class="btn sm off" id="genQuickStop" disabled>Stop generator</button></span>
       <span class="panel-actions">
         <button class="icon" data-lk="release" aria-label="Release 2C23T port" title="Release the port so Open2C23T can use it" hidden><svg class="glyph" aria-hidden="true"><use href="#ic-release"/></svg></button>
@@ -434,6 +435,12 @@
   </form>
 </dialog>
 <div class="toast" id="toast" role="status" hidden></div>
+
+<dialog id="screenPreview" aria-labelledby="screenTitle">
+  <h3 id="screenTitle">2C23T display</h3>
+  <img width="320" height="240" alt="Screenshot from the instrument">
+  <form method="dialog"><span>Saved in the Journal</span><button class="btn sm" autofocus>Close</button></form>
+</dialog>
 
 <script src="/static/vendor/uPlot.iife.min.js?v=__BJ_VERSION__"></script>
 <script src="/static/js/core.js?v=__BJ_VERSION__"></script>

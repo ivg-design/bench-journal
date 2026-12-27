@@ -49,7 +49,7 @@ EVENT_LABEL = {
     "session_start": "Session started", "session_stop": "Session stopped", "note": "Note", "marker": "Marker",
     "dps_set": "DPS setpoint", "dps_on": "DPS output ON", "dps_off": "DPS output OFF",
     "dps_refused": "DPS refused", "dps_change": "DPS (device)", "dps_link": "DPS link",
-    "o2_mode": "2C23T mode", "o2_capture": "Scope capture", "o2_refused": "2C23T refused",
+    "o2_mode": "2C23T mode", "o2_screen": "2C23T LCD", "o2_capture": "Scope capture", "o2_refused": "2C23T refused",
     "o2_change": "2C23T (device)", "o2_link": "2C23T link", "o2_control": "2C23T control",
     "snapshot": "Microscope snapshot", "checklist": "Checklist", "export": "Export", "dps_config": "DPS setting", "o2_set": "2C23T setting", "rec_start": "Recording started", "rec_stop": "Recording stopped",
 }
@@ -262,6 +262,7 @@ def _render(session_folder, out):
         spec = {
             "snapshot": ("images", "file", "Microscope snapshot"),
             "composite": ("images", "file", "Composite"),
+            "o2_screen": ("scope", "png", "2C23T LCD"),
             "o2_capture": ("scope", "png", f"Scope capture {d.get('summary') or ''}".strip()),
             "chart_export": ("charts", "png", "Chart export"),
         }.get(e.get("type"))

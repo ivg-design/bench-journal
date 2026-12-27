@@ -769,3 +769,8 @@ body.mode-all #pDps .instrument-link { width: 150px }
 #pDps #dpsOut { min-width: 78px }
 #pDps #dpsMode { min-width: 32px }
 #pDps #dpsProt { min-width: 54px }
+
+#screenBtn { min-width: 74px }
+#screenPreview { width: min(680px, 94vw) }
+#screenPreview img { display: block; width: 100%; height: auto; image-rendering: pixelated }
+#screenPreview form { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; color: var(--mut) }

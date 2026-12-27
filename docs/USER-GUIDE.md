@@ -16,6 +16,13 @@ Time charts stop advancing while disconnected. Zoom, pan, cursors and the sessio
 A reconnect follows the reported device mode again. The last frame stays in memory only. Use **Capture**
 before releasing the port to save the waveform in the session.
 
+**Save LCD** in the 2C23T header saves a screenshot of the actual device display. Use a direct
+connection and enable **control** because the firmware writes an image to its own drive.
+Bench Journal keeps the port open. When macOS exposes a single new image on the matching
+mounted drive, the app previews it and saves a PNG in the Journal. Otherwise, a confirmed save
+remains on the instrument. Check the drive before repeating a timed-out request.
+Use **Capture** on the scope for waveform data and a plotted PNG.
+
 ## Layout
 Four views, from the header or the keys:
 

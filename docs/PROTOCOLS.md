@@ -174,6 +174,11 @@ every front-panel key.
   gets no reply.
 - The device takes one command per USB packet: send each line in its own write, with a short pause between lines.
 
+### LCD capture
+With control enabled, the direct driver sends one `SHOT` on the existing connection. The device
+saves its own BMP. Only `$SHOT,OK` confirms a save. `$SHOT,ERR` may include a reason. No image
+bytes travel in this serial response. The app never retries the write automatically.
+
 ### What Bench Journal does not do
 - No manual DMM range and no generator offset. The client has no command for either, and Bench Journal knows none.
-- No firmware update, flash, screenshot-to-device or calibration commands, ever.
+- No firmware update, flash or calibration commands.

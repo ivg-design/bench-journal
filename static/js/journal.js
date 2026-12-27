@@ -6,7 +6,7 @@
 // ------------------------------------------------------------------ timeline
 const TYPE = {
   session_start: 'session', session_resume: 'session', session_stop: 'session', note: 'note', marker: 'marker', dps_set: 'DPS set', dps_on: 'DPS ON', dps_off: 'DPS OFF',
-  dps_refused: 'DPS refused', dps_change: 'DPS', dps_link: 'DPS link', o2_mode: '2C23T mode', o2_capture: 'scope', o2_refused: '2C23T refused',
+  dps_refused: 'DPS refused', dps_change: 'DPS', dps_link: 'DPS link', o2_mode: '2C23T mode', o2_capture: 'scope', o2_screen: '2C23T LCD', o2_refused: '2C23T refused',
   o2_change: '2C23T', o2_link: '2C23T link', o2_control: '2C23T ctl', snapshot: 'snapshot', rec_start: 'rec start', rec_stop: 'rec stop',
   checklist: 'checklist', export: 'export', dps_config: 'DPS setting', o2_set: '2C23T set', chart_marker: 'marker',
   chart_export: 'chart', overlay: 'overlay', calibration: 'calibration',
@@ -70,13 +70,13 @@ function addEvent(e, live, restored = false) {
   const i = next === -1 ? BJ.S.events.length : next;
   BJ.S.events.splice(i, 0, e);
   const li = document.createElement('li');
-  const cls = { note: 'note', marker: 'marker', dps_refused: 'bad', o2_refused: 'bad', dps_on: 'on', checklist: 'ck', snapshot: 'media', o2_capture: 'media', rec_stop: 'media', rec_start: 'media', chart_marker: 'mk', overlay: 'media', calibration: 'media', chart_export: 'media' }[e.type] || '';
+  const cls = { note: 'note', marker: 'marker', dps_refused: 'bad', o2_refused: 'bad', dps_on: 'on', checklist: 'ck', snapshot: 'media', o2_capture: 'media', o2_screen: 'media', rec_stop: 'media', rec_start: 'media', chart_marker: 'mk', overlay: 'media', calibration: 'media', chart_export: 'media' }[e.type] || '';
   const agent = e.source && e.source.startsWith('api:');
   if (e.type === 'checklist' && /→ fail/.test(e.text || '')) li.className = 'bad'; else li.className = cls + (agent && (e.type === 'overlay' || e.type === 'chart_marker') ? ' agent' : '');
   const at = BJ.localTime(e.ts ?? e.t);
   const detail = [e.t, e.t_rel != null ? '+' + BJ.hms(e.t_rel) + ' elapsed' : ''].filter(Boolean).join(' · ');
   li.innerHTML = `<time class="tt" title="${BJ.esc(detail)}">${at}</time><span class="ty">${BJ.esc(TYPE[e.type] || e.type)}</span><span class="tx">${BJ.esc(evText(e))}</span>` + (e.source && e.source !== 'ui' ? `<span class="by">${BJ.esc(e.source)}</span>` : '');
-  const img = ['snapshot', 'composite'].includes(e.type) ? e.data?.file : e.type === 'o2_capture' ? e.data?.png : e.type === 'chart_export' ? e.data?.png : null;
+  const img = ['snapshot', 'composite'].includes(e.type) ? e.data?.file : ['o2_capture', 'o2_screen', 'chart_export'].includes(e.type) ? e.data?.png : null;
   if (img && BJ.fileUrl(img)) { const im = document.createElement('img'); im.alt = `${TYPE[e.type] || e.type} at ${at}`; im.src = BJ.fileUrl(img); im.loading = 'lazy'; li.appendChild(im); }
   if (e.source === 'ui' && (e.type === 'note' || e.type === 'marker') && Number.isInteger(e.seq)) {
     const button = document.createElement('button');

@@ -21,6 +21,7 @@ from aiohttp import WSMsgType, web
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from api_body import BENCH, body, json_object  # noqa: E402
 import checklist as ckl  # noqa: E402
+import device_screen  # noqa: E402
 import extras  # noqa: E402
 import guards  # noqa: E402
 import scopemeas  # noqa: E402
@@ -33,7 +34,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("BJ_PORT", "8787"))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 HIST = 1800  # points kept for the live charts (~15 min at 2 Hz); older: session CSV via /api/history
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 
 log = logging.getLogger("bench")
 
@@ -1107,6 +1108,66 @@ async def api_o2_mode(request):
     return web.json_response(r, status=200 if r.get("ok") else 409)
 
 
+async def api_o2_screen(request):
+    """One LCD save on the existing direct connection. No port or disk handoff."""
+    from drivers.o2c23t import O2C23TDirect
+    bench = request.app[BENCH]
+    b = await body(request)
+    src = src_of(request, b)
+    driver = bench.o2.backend
+    epoch = bench.control_epoch["o2"]
+    if not bench.o2_control:
+        return jerr(403, "read_only", "Enable control to save a screenshot on the 2C23T.")
+    if not isinstance(driver, O2C23TDirect):
+        return jerr(409, "unsupported", "LCD capture requires a direct 2C23T connection.")
+    if bench.capturing:
+        return jerr(409, "busy", "A capture is already in progress.")
+    bench.capturing += 1
+    try:
+        async with bench.o2_lock:
+            info = driver.info()
+            if not info.get("connected") or not info.get("port"):
+                return jerr(409, "not_connected", "Connect the 2C23T first.")
+            token = await asyncio.to_thread(device_screen.snapshot, info["port"])
+            if not bench.o2_control or bench.control_epoch["o2"] != epoch or driver is not bench.o2.backend:
+                return jerr(409, "superseded", "Control or connection changed before capture.")
+            result = await driver.save_device_screen()
+        if not result.get("confirmed"):
+            bench.event("o2_refused", src, data={"request": "LCD screenshot", "error": result.get("error"),
+                                                "message": result.get("message")})
+            return web.json_response(result, status=409)
+
+        # A confirmed save is distinct from the Mac seeing the new file.
+        # Only reread the directory. Never retry SHOT, release, eject or remount.
+        png = None
+        message = "Saved on the 2C23T. The new image is not visible on this Mac."
+        if token is not None:
+            for pause in (0.35, 0.7, 1.2):
+                await asyncio.sleep(pause)
+                if driver is not bench.o2.backend or not driver.info().get("connected"):
+                    break
+                data = await asyncio.to_thread(device_screen.read_new, token)
+                if not data:
+                    continue
+                import io
+                from PIL import Image
+                s = bench.ensure_session(src, "2C23T LCD screenshot")
+                path = s.path("scope", datetime.now().strftime("lcd_%H%M%S_%f.png"))
+                try:
+                    with Image.open(io.BytesIO(data), formats=["BMP"]) as image:
+                        image.save(path, format="PNG")
+                except (OSError, ValueError):
+                    message = "Saved on the 2C23T. Could not save the session copy."
+                else:
+                    png = path
+                    message = "2C23T screen saved to the Journal."
+                break
+        ev = bench.event("o2_screen", src, text=message, data={"png": png, "saved_on_device": True})
+        return web.json_response({"ok": True, "saved_on_device": True, "png": png, "message": message, "event": ev})
+    finally:
+        bench.capturing -= 1
+
+
 async def api_o2_capture(request):
     """Read-only on the device: asks the app to write its CSV/PNG of the last waveform."""
     bench = request.app[BENCH]
@@ -1424,6 +1485,7 @@ def make_app():
     r.add_post("/api/o2/control", api_o2_control)
     r.add_post("/api/o2/mode", api_o2_mode)
     r.add_post("/api/o2/capture", api_o2_capture)
+    r.add_post("/api/o2/screen", api_o2_screen)
     r.add_get("/api/o2/measure", api_o2_measure)
     r.add_get("/api/checklist", api_checklist)
     r.add_post("/api/checklist/step", api_checklist_step)

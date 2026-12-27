@@ -42,7 +42,7 @@ Events: `{"type":"mode","value":"SCOPE"}` (only when the device's announced mode
 
 - `KEY_NAMES` are the names the Open2C23T client sends: 14 keys and 7 long presses (anything else → `bad_key`). The device's other labels for the same keys (F1, CURSOR, TRIGGER, PRM, MEAS, PLAY) are not accepted. `MODES` and `DMM_FUNCS` are checked against their lists. Generator ranges: freq 1..2 000 000 Hz, amp 0.1..3.3 V (tenths), duty 1..99 %, sweep 0..2 / 1..9999 ms / 1..2 MHz ×2, fm 0..1 / 0..2 / 1..10 Hz. A refused request sends nothing.
 - `gen offset` → `{"ok":false,"error":"unsupported","message":"the OpenScope firmware has no generator offset command"}`.
-- There is no `raw`, flash, update, firmware download or `devshot`. `raw`/`devshot`/`screenshot`/`log`/`flash`/`update` → `unsupported`, and nothing is sent.
+- The dedicated `save_device_screen()` method sends only `SHOT` over the existing port. The generic command interface remains restricted. `raw`/`devshot`/`screenshot`/`log`/`flash`/`update` → `unsupported`, and nothing is sent.
 - Output files must end in `.png`/`.csv`, and their parent directory must exist. Nothing is written under `/Volumes` (by realpath), and names containing `F2C23T` are refused (`bad_path`).
 - Write commands (`mode key gen query dmmset scopeset`) run one at a time, in order.
 

@@ -35,7 +35,7 @@ ASKPASS = os.path.join(CONFIG_DIR, "askpass.sh")
 GITHUB_API = os.environ.get("BJ_GITHUB_API", "https://api.github.com")
 GITHUB_GIT = os.environ.get("BJ_GITHUB_GIT", "https://github.com")   # tests: file:///path/to/bare-repos
 SHARED_REPO = ".bench-journal-shared.git"
-IMMEDIATE = {"note", "marker", "chart_marker", "timeline_changed", "snapshot", "o2_capture", "composite", "session_start", "session_stop", "export", "calibration", "overlay"}
+IMMEDIATE = {"note", "marker", "chart_marker", "timeline_changed", "snapshot", "o2_capture", "o2_screen", "composite", "session_start", "session_stop", "export", "calibration", "overlay"}
 CATEGORIES = {   # what can sync; videos off by default (LFS)
     "session": True, "events": True, "csv": True, "checklist": True, "images": True, "scope": True, "reports": True, "videos": False,
 }
@@ -428,11 +428,11 @@ class SyncManager:
         nmk = cnt.get("marker", 0) + cnt.get("chart_marker", 0) - (1 if first_label and not (cnt.get("note") and not cnt.get("marker")) else 0)
         if nmk > 0:
             bits.append(f"{nmk} marker{'s' if nmk > 1 else ''}")
-        for k, name in (("snapshot", "snapshot"), ("composite", "composite"), ("o2_capture", "scope capture"), ("checklist", "checklist reading"),
+        for k, name in (("snapshot", "snapshot"), ("composite", "composite"), ("o2_capture", "scope capture"), ("o2_screen", "LCD capture"), ("checklist", "checklist reading"),
                         ("session_start", "session start"), ("session_stop", "session stop"), ("export", "report")):
             if cnt.get(k):
                 bits.append(f"{cnt[k]} {name}{'s' if cnt[k] > 1 and not name.endswith('s') else ''}" if cnt[k] > 1 or k == "checklist" else name)
-        rest = sum(v for k, v in cnt.items() if k not in ("snapshot", "composite", "o2_capture", "checklist", "session_start", "session_stop", "export", "note", "marker", "chart_marker"))
+        rest = sum(v for k, v in cnt.items() if k not in ("snapshot", "composite", "o2_capture", "o2_screen", "checklist", "session_start", "session_stop", "export", "note", "marker", "chart_marker"))
         if rest:
             bits.append(f"{rest} event{'s' if rest > 1 else ''}")
         return f"{sess}: " + (" + ".join(bits) if bits else "data update")

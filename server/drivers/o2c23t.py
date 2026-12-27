@@ -20,12 +20,13 @@ Where the protocol knowledge comes from (docs/PROTOCOLS.md has the list, table b
 Guards:
   - the port is chosen by USB VID:PID 2E3C:5720 without opening anything; only /dev/cu.* names
   - a port another process holds (lsof, /dev/cu.X and /dev/tty.X) is never opened; it is opened with TIOCEXCL
-  - no raw, flash, update, firmware-download or device-drive command exists here at all
+  - no raw, flash, update, firmware download or direct filesystem access. The dedicated screen-save
+    method requests a single SHOT; the firmware chooses the file and writes it on the instrument
   - key names are the ones the Open2C23T client sends; DMM functions and generator values are range-checked
     before anything is sent
   - timebase and V/div are changed with the client's step commands only (SCOPE:TB:+/-, SCOPE:CH<n>:+/-). A
     value such as "1ms" is reached by stepping until the label the device reports in $SCOPE matches
-  - files are written only as .png / .csv, never under /Volumes, never with F2C23T in the name
+  - host files are written only as .png / .csv, never under /Volumes, never with F2C23T in the name
   - write commands run one at a time, in order; each line is its own USB write with a short gap
     (the device takes one command per USB packet)
 
@@ -595,6 +596,32 @@ class O2C23TDirect:
             port = self._port
             await asyncio.to_thread(self._close)
             return {"ok": True, "cmd": "release", "released": port}
+
+    async def save_device_screen(self):
+        """Ask the firmware to save its LCD once. Only an acknowledgement travels over CDC."""
+        self._bind_loop()
+        ser = self._ser
+        try:
+            async with self._queue:
+                if self._ser is not ser:
+                    raise Refusal("not_connected", "the 2C23T connection changed")
+                self._require_connected()
+                # A lost reply can still mean a file was saved. Never retry this write.
+                reply = await self._query_state("SHOT", "$SHOT,", timeout=5.0)
+                if reply == "$SHOT,OK":
+                    return {"ok": True, "confirmed": True}
+                if reply is None:
+                    self._require_connected()
+                    raise Refusal("timeout", "No SHOT reply within 5 s. Check the 2C23T drive before trying again.")
+                if reply == "$SHOT,ERR,BUSY":
+                    raise Refusal("busy", "The 2C23T is busy. Wait for it to finish before trying again.")
+                if reply == "$SHOT,ERR,NOFS":
+                    raise Refusal("no_fs", "The 2C23T cannot access its screenshot storage.")
+                raise Refusal("no_confirm", "The 2C23T did not confirm the screen save.")
+        except Refusal as e:
+            return {"ok": False, "error": e.code, "message": str(e), **e.extra}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "failed", "message": f"{type(e).__name__}: {e}"}
 
     async def call(self, req):
         self._bind_loop()

@@ -788,7 +788,68 @@ async def test_query_and_no_raw(dev, emu):
     for cmd in ("raw", "devshot", "flash", "update", "screenshot", "log"):
         r = await dev.call({"cmd": cmd, "raw": "UPD:BEGIN", "force": True})
         assert r["ok"] is False and r["error"] == "unsupported", (cmd, r)
+    for cmd in ("shot", "SHOT", "save_device_screen"):
+        assert (await dev.call({"cmd": cmd}))["error"] == "bad_request"
+        assert (await dev.call({"cmd": "query", "what": cmd}))["error"] == "bad_request"
     assert len(rx(emu)) == n0
+
+
+@pytest.mark.asyncio
+async def test_save_device_screen_storage_error_keeps_acquiring(dev, emu):
+    assert (await O2C23TDirect().save_device_screen())["error"] == "not_connected"
+    await to_scope(dev)
+    start = len(rx(emu))
+    result = await dev.save_device_screen()
+    assert not result["ok"] and result["error"] == "no_fs"
+    frame = dev._snapshot()
+    assert await until(lambda: dev._snapshot() is not frame)
+    assert dev._current_mode() == "SCOPE" and rx(emu)[start:] == ["SHOT"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,error", [
+    ("$SHOT,ERR,BUSY", "busy"), ("$SHOT,ERR", "no_confirm"), ("$SHOT,OKAY", "no_confirm"), (None, "timeout"),
+])
+async def test_save_device_screen_requires_fresh_confirmation(monkeypatch, reply, error):
+    d = O2C23TDirect()
+    sent = []
+
+    async def send(cmd):
+        sent.append(cmd)
+        if reply:
+            d._on_line(reply)
+
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    monkeypatch.setattr(d, "_send", send)
+    wait = d._wait_for
+    monkeypatch.setattr(d, "_wait_for", lambda match, timeout: wait(match, 0.05))
+    d._bind_loop()
+    d._on_line("$SHOT,OK")  # already received, still queued on the loop
+    result = await d.save_device_screen()
+    assert not result["ok"] and result["error"] == error and result["message"]
+    assert sent == ["SHOT"] and not d._waiters
+
+
+@pytest.mark.asyncio
+async def test_save_device_screen_serializes_with_writes(monkeypatch):
+    d = O2C23TDirect()
+    sent = []
+
+    async def send(cmd):
+        sent.append(cmd)
+        if cmd == "VER?":
+            d._on_line("$VER,2026.12.10-emu,HW4.0")
+
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    monkeypatch.setattr(d, "_send", send)
+    shot = asyncio.create_task(d.save_device_screen())
+    await asyncio.sleep(0)
+    query = asyncio.create_task(d.call({"cmd": "query", "what": "ver"}))
+    await asyncio.sleep(0)
+    assert sent == ["SHOT"] and not shot.done()
+    d._on_line("$SHOT,OK")
+    assert await shot == {"ok": True, "confirmed": True}
+    assert (await query)["ok"] and sent == ["SHOT", "VER?"]
 
 
 @pytest.mark.asyncio

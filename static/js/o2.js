@@ -685,11 +685,17 @@
   BJ.scopeInReview = () => reviewing && !!lastScope;
 
   // ---------------- control gate
+  let screenBusy = false, captureBusy = false;
   function gate() {
     const on = BJ.S.o2Control && live && !reviewing;
     $('o2Ctl').disabled = !live || reviewing;
     $('o2Ctl').checked = !!on;
-    $('capBtn').disabled = reviewing || !live || activeMode !== 'SCOPE';
+    const direct = (BJ.S.o2?.link || BJ.S.link.o2)?.mode === 'direct';
+    $('screenBtn').disabled = !direct || !on || screenBusy || captureBusy;
+    $('screenBtn').title = !direct ? 'Requires the direct 2C23T driver' :
+      !on ? 'Enable control to save a screenshot on the 2C23T' :
+      'Save the LCD to the instrument and import it if available, keeping the port open';
+    $('capBtn').disabled = reviewing || !live || activeMode !== 'SCOPE' || captureBusy || screenBusy;
     $('modeRow').title = reviewing ? 'Review recorded data without changing the instrument' : modeHelp;
     document.body.classList.toggle('o2-ro', !on);
     $('genQuickStop').disabled = !on || $('genAlert').hidden;
@@ -734,7 +740,30 @@
     const r = await BJ.api('/api/o2/mode', { mode: button.dataset.mode });
     msg(r, `mode → ${r.mode} (confirmed)`);
   };
-  $('capBtn').onclick = async () => { $('capBtn').disabled = true; const r = await BJ.api('/api/o2/capture', {}); gate(); msg(r, r.ok ? `saved ${r.png.split('/').pop()} + .csv` : undefined); };
+  $('capBtn').onclick = async () => {
+    captureBusy = true; gate();
+    try {
+      const r = await BJ.api('/api/o2/capture', {});
+      msg(r, r.ok ? `saved ${r.png.split('/').pop()} + .csv` : undefined);
+    } finally { captureBusy = false; gate(); }
+  };
+  $('screenBtn').onclick = async () => {
+    if ($('screenBtn').disabled) return;
+    screenBusy = true; gate();
+    $('screenBtn').textContent = 'Saving…';
+    try {
+      const r = await BJ.api('/api/o2/screen', {});
+      const url = r.ok && r.png && BJ.fileUrl(r.png);
+      if (url) {
+        const dialog = $('screenPreview');
+        dialog.querySelector('img').src = url;
+        dialog.showModal();
+      } else BJ.toast(r.message || r.error, !r.ok);
+    } finally {
+      $('screenBtn').textContent = 'Save LCD';
+      screenBusy = false; gate();
+    }
+  };
   const scope = async (body, ok) => { const r = await BJ.api('/api/o2/scope', body); msg(r, ok || `scope ${body.what} ✓`); return r; };
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.sc'); if (!b || !b.closest('#pO2')) return;
