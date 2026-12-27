@@ -95,13 +95,20 @@ class ChartBox {
     for (const k of Object.keys(this.o.scales || {})) scales[k] = { auto: true, range: (u, mn, mx) => self.yRange(k, mn, mx) };
     const tlab = (u, v) => { const span = (u.scales.x.max - u.scales.x.min) || 1; return v.map((t) => t == null ? '' : new Date(t * 1000).toLocaleTimeString([], span > 600 ? { hour12: false, hour: '2-digit', minute: '2-digit' } : { hour12: false, minute: '2-digit', second: '2-digit' })); };
     const axes = [{ ...AXIS, size: 26, values: this.time ? tlab : (u, v) => v.map(tfmtScope) }];
-    (this.o.axes || []).forEach((a, k) => axes.push({ ...AXIS, stroke: a.color || AXIS.stroke, size: (u, vals) => 14 + 7 * Math.max(3, ...(vals || ['']).map((x) => String(x).length)), scale: a.scale, side: a.side ?? 3, grid: k === 0 ? AXIS.grid : { show: false }, values: (u, v) => v.map((x) => BJ.sig(x, 3) + (a.unit ? ' ' + a.unit : '')) }));
+    (this.o.axes || []).forEach((a, k) => axes.push({
+      ...AXIS, stroke: a.color || AXIS.stroke, scale: a.scale, side: a.side ?? 3,
+      size: (u, vals) => a.optional && !self.activeScales?.has(a.scale) ? 0 :
+        14 + 7 * Math.max(3, ...(vals || ['']).map((x) => String(x).length)),
+      ticks: a.optional ? { show: false } : AXIS.ticks, grid: k === 0 ? AXIS.grid : { show: false },
+      values: (u, v) => v.map((x) => a.optional && !self.activeScales?.has(a.scale) ? '' :
+        a.format ? a.format(self, x) : BJ.sig(x, 3) + (a.unit ? ' ' + a.unit : '')),
+    }));
     this.u = new uPlot({
       width: Math.max(100, this.plotEl.clientWidth), height: Math.max(60, this.plotEl.clientHeight),
       legend: { show: true, live: true }, scales, axes,
       cursor: { drag: { x: true, y: true, uni: 12, setScale: false } },
       series: [{ value: (u, v) => v == null ? '' : (this.time ? new Date(v * 1000).toLocaleTimeString([], { hour12: false }) : tfmtScope(v)) },
-        ...this.o.series.map((s) => ({ label: s.label, stroke: s.stroke, width: 1.4, scale: s.scale, points: s.points || { show: false }, value: (u, v) => v == null ? '—' : BJ.sig(v, 4) }))],
+        ...this.o.series.map((s) => ({ label: s.label, stroke: s.stroke, width: 1.4, scale: s.scale, points: s.points || { show: false }, value: (u, v) => v == null ? '—' : s.format ? s.format(self, v) : BJ.sig(v, 4) }))],
       hooks: { setSelect: [(u) => self.onSelect(u)], draw: [(u) => { self.drawMarks(u); self.drawCursors(u); }] },
     }, [[], ...this.o.series.map(() => [])], this.plotEl);
     const lg = this.u.root.querySelector('.u-legend'); if (lg) this.tb.insertBefore(lg, this.tb.querySelector('.grow'));
@@ -143,7 +150,7 @@ class ChartBox {
   async loadSession() {
     const request = this.historyRequest = Symbol();
     if (!BJ.S.session || !this.o.history) { this.sessionRows = null; return; }
-    const r = await BJ.api(`/api/history?chart=${this.o.history}&t0=${BJ.S.session.started_ts}`, undefined, 'GET');
+    const r = await BJ.api(`/api/history?chart=${this.o.history}&t0=${BJ.S.session.started_ts}${this.o.fullHistory ? '&full=1' : ''}`, undefined, 'GET');
     if (request !== this.historyRequest || this.windowKey !== 'session') return;
     if (!r.ok) { BJ.toast(`History: ${r.message}`, true); return; }
     this.sessionRows = r.rows || []; this.render();
@@ -169,11 +176,12 @@ class ChartBox {
           const lastMs = Math.floor(last * 1000);
           if (!src) for (const row of rows) if (Math.floor(row[0] * 1000) > lastMs) this.sessionRows.push(row);
           // Match the history endpoint's bounded display resolution for long sessions.
-          if (this.sessionRows.length > 8000) this.sessionRows = this.sessionRows.filter((_, i) => i % 2 === 0 || i === this.sessionRows.length - 1);
+          if (!this.o.fullHistory && this.sessionRows.length > 8000) this.sessionRows = this.sessionRows.filter((_, i) => i % 2 === 0 || i === this.sessionRows.length - 1);
           rows = this.sessionRows;
         }
         if (this.o.prepareRows) rows = this.o.prepareRows(rows, this);
-        const data = [rows.map((r) => r[0]), ...this.o.series.map((s, k) => rows.map((r) => r[s.col ?? k + 1]))];
+        const data = this.o.plotData ? this.o.plotData(rows, this) :
+          [rows.map((r) => r[0]), ...this.o.series.map((s, k) => rows.map((r) => r[s.col ?? k + 1]))];
         this.u.setData(data, false);
         if (this.hold) this._held = data;
       }
@@ -220,7 +228,8 @@ class ChartBox {
     const span = this.tb.querySelector('.ylim'); const btn = this.tb.querySelector('[data-c=y]');
     const show = force ?? span.hidden;
     if (show) {
-      span.innerHTML = Object.keys(this.o.scales).map((k) => { const cur = this.u.scales[k] || {}; return `${BJ.esc(this.o.scales[k].label || this.o.scales[k].unit || k)} <input aria-label="${k} minimum" data-lim="${k}:0" type="number" step="any" value="${BJ.sig(cur.min, 4)}"><input aria-label="${k} maximum" data-lim="${k}:1" type="number" step="any" value="${BJ.sig(cur.max, 4)}">`; }).join(' ') + ` <button data-c="yauto">auto</button>`;
+      const visible = Object.keys(this.o.scales).filter(k => !this.activeScales || this.activeScales.has(k));
+      span.innerHTML = visible.map((k) => { const cur = this.u.scales[k] || {}; return `${BJ.esc(this.o.scales[k].label || this.o.scales[k].unit || k)} <input aria-label="${k} minimum" data-lim="${k}:0" type="number" step="any" value="${BJ.sig(cur.min, 4)}"><input aria-label="${k} maximum" data-lim="${k}:1" type="number" step="any" value="${BJ.sig(cur.max, 4)}">`; }).join(' ') + ` <button data-c="yauto">auto</button>`;
       span.hidden = false; btn.classList.add('on'); btn.textContent = 'Y manual'; this.readY();
     } else { span.hidden = true; btn.classList.remove('on'); btn.textContent = 'Y auto'; this.yManual = {}; this.render(); }
   }
@@ -329,7 +338,7 @@ class ChartBox {
       const mn = Math.min(...vals), mx = Math.max(...vals);
       g.strokeStyle = s.stroke; g.globalAlpha = 0.85; g.lineWidth = 1; g.beginPath();
       const step = Math.max(1, Math.floor(d[0].length / W)); let first = true;
-      for (let k = 0; k < d[0].length; k += step) { if (ys[k] == null) continue; const x = xs(d[0][k]), y = Hh - 3 - ((ys[k] - mn) / ((mx - mn) || 1)) * (Hh - 6); if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y); }
+      for (let k = 0; k < d[0].length; k += step) { if (ys[k] == null) { first = true; continue; } const x = xs(d[0][k]), y = Hh - 3 - ((ys[k] - mn) / ((mx - mn) || 1)) * (Hh - 6); if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y); }
       g.stroke();
     });
     const s = this.u.scales.x; g.globalAlpha = 1;
@@ -357,7 +366,7 @@ class ChartBox {
 
   // ---------------- cursors
   yChoice() { return (this.o.yChoices || []).find((c) => c.key === this.cur.ych) || (this.o.yChoices || [])[0] || { scale: Object.keys(this.o.scales)[0], series: 1 }; }
-  yUnit() { const sc = this.o.scales[this.yChoice().scale] || {}; return sc.unit || ''; }
+  yUnit() { if (this.dmmUnit) return this.dmmUnit; const sc = this.o.scales[this.yChoice().scale] || {}; return sc.unit || ''; }
   fmtCursor(k, v) {
     if (v == null) return '';
     if (k[0] === 'x') return this.time ? clock(v) : `${Number((v * 1e3).toPrecision(5))} ms`;

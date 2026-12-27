@@ -39,7 +39,11 @@ The panel shows output V, I and P, input voltage, temperature, CV/CC, output and
 - **Continuity:** the strip above the DMM plot records open and closed transitions even when the combined
   diode and continuity mode switches units. The app labels a valid overload as Open and a valid reading
   from 0 up to, but excluding, 50 Ω as Closed. A voltage alone cannot establish contact.
-  The numeric plot uses the latest unit. Use the session window to review earlier taps in the same mode.
+  The timeline keeps scrolling when the tips lift. OPEN leaves a gap in the numeric trace.
+- **Meter history:** Ω, kΩ and MΩ share one resistance scale. Different quantities use separate colored
+  axes. The left axis follows the latest quantity in view. Y inputs and cursors use its base unit.
+  The journal and markers keep the units sent by the meter. For earlier readings choose the **session**
+  window, then zoom into the period of interest. Shorter windows scroll past older samples as usual.
 - **Scope:**
   - **Acquisition:** CH1/CH2 with Run, Stop, Single and Auto; timebase, V/div per channel, AC/DC coupling, channel
     enable.

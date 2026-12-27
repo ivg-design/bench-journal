@@ -6,6 +6,12 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 
+## 0.4.2 - 2026-12-27
+### Fixed
+- Keep DMM traces on the moving timeline when the range or function changes. Compatible ranges share
+  a scale. Different quantities use separate axes. OPEN leaves a gap. The session view reads every logged
+  meter sample, including brief contacts. The original values and units stay in the journal.
+
 ## 0.4.1 - 2026-12-27
 ### Changed
 - Focused instruments use the full window width. Switch instruments in the top bar or with keys 1–3. Press Esc or 0 for All.

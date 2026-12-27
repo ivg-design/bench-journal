@@ -499,19 +499,24 @@ async def api_chart_view(request):
     return web.json_response({"ok": True, "view": view})
 
 
+def _session_rows(session, chart, t0, t1):
+    if not session:
+        return
+    p = session.path(f"{chart}.csv")
+    if not os.path.isfile(p):
+        return
+    with open(p, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            try:
+                ts = datetime.fromisoformat(r["t_iso"]).timestamp()
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                continue
+            if t0 <= ts <= t1:
+                yield ts, r
+
+
 def _history_rows(bench, chart, t0, t1):
-    rows = []
-    if bench.session:
-        p = bench.session.path(f"{chart}.csv")
-        if os.path.isfile(p):
-            with open(p, newline="", encoding="utf-8") as f:
-                for r in csv.DictReader(f):
-                    try:
-                        ts = datetime.fromisoformat(r["t_iso"]).timestamp()
-                    except Exception:  # noqa: BLE001
-                        continue
-                    if t0 <= ts <= t1:
-                        rows.append((ts, r))
+    rows = list(_session_rows(bench.session, chart, t0, t1))
     if not rows:
         hist = bench.hist_dps if chart == "dps" else bench.hist_dmm
         for h in hist:
@@ -531,13 +536,23 @@ async def api_history(request):
     t1 = _f(request.query.get("t1", time.time() + 1))
     if t0 is None or t1 is None or t1 < t0:
         return jerr(400, "bad_range", "expected finite t0 and t1 with t1 >= t0")
-    rows = _history_rows(bench, chart, t0, t1)
-    step = max(1, math.ceil(len(rows) / 4000))
+    full = chart == "dmm" and request.query.get("full") == "1"
+    return await asyncio.to_thread(_history_response, _chart_snapshot(bench), chart, t0, t1, full)
+
+
+def _history_response(bench, chart, t0, t1, full):
+    if full:
+        # Recent telemetry can include earlier sessions. Only the current CSV owns these samples.
+        rows = _session_rows(bench.session, chart, t0, t1)
+    else:
+        rows = _history_rows(bench, chart, t0, t1)
+        step = max(1, math.ceil(len(rows) / 4000))
+        rows = rows[::step]
     if chart == "dps":
-        out = [[ts, _f(r.get("vout")), _f(r.get("iout")), _f(r.get("pout"))] for ts, r in rows[::step]]
+        out = [[ts, _f(r.get("vout")), _f(r.get("iout")), _f(r.get("pout"))] for ts, r in rows]
     else:
         out = [[ts, _f(r.get("value")), r.get("unit"), r.get("function"),
-                r.get("overload") in (True, "True"), r.get("status")] for ts, r in rows[::step]]
+                r.get("overload") in (True, "True"), r.get("status")] for ts, r in rows]
     return web.json_response({"ok": True, "chart": chart, "rows": out})
 
 

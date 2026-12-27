@@ -57,7 +57,8 @@
     const pts = rows.filter((r) => r[col] != null); if (pts.length < 2) return;
     const vs = pts.map((r) => r[col]); const mn = Math.min(...vs), mx = Math.max(...vs); const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1;
     g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
-    pts.forEach((r, k) => { const px = x + ((r[0] - t0) / (t1 - t0 || 1)) * w, py = y + h - ((r[col] - mn) / ((mx - mn) || 1)) * h; k ? g.lineTo(px, py) : g.moveTo(px, py); });
+    let pen = false;
+    rows.forEach(r => { if (r[col] == null) { pen = false; return; } const px = x + ((r[0] - t0) / (t1 - t0 || 1)) * w, py = y + h - ((r[col] - mn) / ((mx - mn) || 1)) * h; pen ? g.lineTo(px, py) : g.moveTo(px, py); pen = true; });
     g.stroke();
   }
   function drawChart(key, x, y, w, h) {
@@ -127,7 +128,7 @@
     const val = !live ? '—' : m.overload ? 'OL' : m.value != null ? BJ.sig(m.value, 5) : '—'; g.fillText(val, x + pad, y + fs * 1.25);
     const vw = g.measureText(val).width; g.fillStyle = COL.mut; g.font = mono(fs * 0.36); g.fillText(m.unit || '', x + pad + vw + 10, y + fs * 1.25); g.restore();
     const ds = st.dmm_state || {}; g.font = mono(Math.max(11, fs * 0.18), 700); g.fillStyle = COL.acc; g.fillText([ds.hold ? 'HOLD' : '', ds.rel ? 'REL' : ''].join(' '), x + w - pad - fs * 1.2, y + fs * 0.32);
-    const rows = (BJ.hist.dmm || []).filter((r) => r[0] > Date.now() / 1000 - 120 && r[2] === m.unit && r[3] === m.function);
+    const rows = BJ.dmmSpark((BJ.hist.dmm || []).filter(r => r[0] > Date.now() / 1000 - 120));
     const sy = y + fs * 1.45, sh = h - fs * 1.45 - pad; if (sh > 16) sparkline(rows, 1, x + pad, sy, w - 2 * pad, sh, COL.dmm);
   }
   function drawSource(src, x, y, w, h, isMain) {

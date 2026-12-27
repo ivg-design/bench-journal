@@ -90,6 +90,30 @@ try {
   await page.evaluate(state => BJ.emit('state', state), { ...initial, o2: sample.o2, history: { dps: [], dmm: sample.rows } });
   for (const width of [1440, 1081, 390, 320]) await checkTrace(width, 'o2');
   console.log('PASS stale release and earlier touch visible after history replay, desktop to mobile');
+  const replay = await page.evaluate(() => {
+    const chart = BJ.charts.dmm, t = Date.now() / 1000 - 18;
+    const samples = [
+      [0, 24.07, 'kΩ', 'RES'], [1, 165.9, 'kΩ', 'RES'], [2, 0, 'MΩ', 'RES'],
+      [3, null, 'MΩ', 'RES'], [4, 0.125, 'MΩ', 'RES'], [5, null, 'MΩ', 'RES'],
+      [6, 1.5, 'V', 'DCV'], [7, 500, 'mV', 'DCV'], [8, 1000, 'Ω', 'RES'], [9, null, 'MΩ', 'RES'],
+    ].map(([i, v, unit, fn]) => [t + i, v, unit, fn, v === null, 'OK']);
+    BJ.hist.dmm.splice(0, BJ.hist.dmm.length, ...samples.slice(0, 4));
+    chart.render();
+    const afterLift = [...chart.u.data[1]], start = chart.u.scales.x.max;
+    BJ.hist.dmm.push(...samples.slice(4));
+    chart.render();
+    return { afterLift, start, base: chart.dmmUnit, ohms: chart.u.data[1], volts: chart.u.data[chart.u.series.findIndex(s => s.scale === 'V')],
+      raw: BJ.hist.dmm[0].slice(1, 3), spark: BJ.dmmSpark(samples).map(r => r[1]) };
+  });
+  assert.equal(replay.base, 'Ω');
+  assert.deepEqual(replay.afterLift, [24070, 165900, 0, null]);
+  assert.deepEqual(replay.ohms, [24070, 165900, 0, null, 125000, null, null, null, 1000, null]);
+  assert.deepEqual(replay.volts, [null, null, null, null, null, null, 1.5, 0.5, null, null]);
+  assert.deepEqual(replay.raw, [24.07, 'kΩ']);
+  assert.deepEqual(replay.spark, replay.ohms);
+  await page.waitForFunction(start => BJ.charts.dmm.u.scales.x.max > start + 0.25, { timeout: 3000 }, replay.start);
+  assert(await page.evaluate(() => BJ.charts.dmm.u.data[1][0] === 24070 && !BJ.charts.dmm.hold));
+  console.log('PASS moving timeline retains Ω, kΩ and MΩ through OPEN and voltage changes, with original raw units');
   const after = await requireEmulators(base);
   assert(!after.session && !after.o2_control && !after.camera_tabs && after.dps.status.output === 'STOP');
   assert.deepEqual(writes, []);

@@ -106,7 +106,7 @@ Errors: `no_device`, `ambiguous` (with `candidates`), `held` (another process ha
 | GET/POST `/api/chart/cursor` | `{chart, mode: off\|x\|y\|xy, x1?, x2?, y1?, y2?, ych?}` | cursors; returns Δt, 1/Δt, ΔY and the traces' values at X1/X2 |
 | POST `/api/chart/view` | `{chart, xrange?, yrange?, ch?, auto?, reset?, window?, y?, trace?, hold?}` | the displayed range, time window, Y limits and hold (never the instrument's settings) |
 | POST `/api/chart/export` | `{chart, window? \| t0, t1, label?}` | PNG + CSV into the session |
-| GET `/api/history` | `?chart=&t0=&t1=` | logged samples, downsampled to at most 4,000 rows. DMM rows contain `[unixSeconds, value, unit, function, overload, status]` |
+| GET `/api/history` | `?chart=dps\|dmm&t0=&t1=&full=1` | By default, returns up to 4,000 samples. `?chart=dmm&full=1` returns every logged reading from the active session within the optional inclusive Unix-second bounds `t0` and `t1`. It returns an empty array if no session is active or no readings match. DMM rows contain `[unixSeconds, value, unit, function, overload, status]`. |
 
 ## Microscope
 The camera runs in a Bench Journal window; these endpoints ask that window. Without one they fail with `no_camera_tab`

@@ -362,6 +362,41 @@ async def test_instrument_checklist_is_session_local_and_read_only(api, tmp_path
     bench.o2.backend.call.assert_not_called()
 
 
+async def test_full_dmm_history_retains_single_sample_contact(api):
+    c, b = api
+    await post(c, "session/start", name="Long meter run")
+    start = 1_700_000_000
+    opened = {"function": "DIODE", "unit": "V", "overload": True, "status": "OK"}
+    contact = {**opened, "unit": "Ω", "overload": False, "value": 0}
+    for i in range(8002):
+        b.session.dmm_row(start + i, contact if i == 1 else opened, "DMM")
+
+    url = "/api/history?chart=dmm"
+    preview = (await (await c.get(url, headers=H)).json())["rows"]
+    assert [row[0] for row in preview] == list(range(start, start + 8002, 3))
+    full = (await (await c.get(url + "&full=1", headers=H)).json())["rows"]
+    assert [row[0] for row in full] == list(range(start, start + 8002))
+    assert full[:3] == [[start, None, "V", "DIODE", True, "OK"],
+                        [start + 1, 0, "Ω", "DIODE", False, "OK"],
+                        [start + 2, None, "V", "DIODE", True, "OK"]]
+    interval = await c.get(f"{url}&full=1&t0={start + 1}&t1={start + 2}", headers=H)
+    assert (await interval.json())["rows"] == full[1:3]
+
+
+async def test_full_dmm_history_never_falls_back_to_recent_telemetry(api):
+    c, b = api
+    url = "/api/history?chart=dmm"
+    previous = [1_700_000_000, 0, "Ω", "DIODE", False, "OK"]
+    b.hist_dmm.append(previous)
+    assert (await (await c.get(url + "&full=1", headers=H)).json())["rows"] == []
+    await post(c, "session/start", name="Empty meter run")
+    assert (await (await c.get(url, headers=H)).json())["rows"] == [previous]
+    assert (await (await c.get(url + "&full=1", headers=H)).json())["rows"] == []
+    b.session.dmm_row(previous[0] + 1, {"function": "DCV", "value": 5, "unit": "V"}, "DMM")
+    empty_range = await c.get(f"{url}&full=1&t1={previous[0]}", headers=H)
+    assert (await empty_range.json())["rows"] == []
+
+
 async def test_meter_short_touch_and_resume(api, monkeypatch):
     """Three serial lines in one event-loop turn, including the brief contact."""
     from drivers.o2c23t import O2C23TDirect

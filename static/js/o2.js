@@ -43,33 +43,83 @@
     if (unit === 'Ω' && Number.isFinite(value) && value >= 0 && value < 50) return 'Closed';
     return null;
   }
-  function prepareDmm(rows, chart) {
-    if (!rows.length) { chart.contacts = []; return rows; }
-    const [, , unit, fn] = rows.at(-1);
-    const events = [];
-    let start = rows.length - 1;
-    while (start && rows[start - 1][3] === fn) start--;
-    const visible = rows.slice(start);
-    if (contactMode(fn)) {
-      for (const row of visible) {
-        const state = contactState(row);
-        if (state && events.at(-1)?.state !== state) events.push({ t: row[0], state, value: row[1] });
+  // Keep raw samples in the journal. Only the graph uses common units,
+  // so changing range cannot discard earlier points or mix volts and ohms.
+  const dimensions = [
+    ['Ω', '#e5b15d', { 'MΩ': 1e6, 'kΩ': 1e3, 'Ω': 1 }],
+    ['V', '#63c1fa', { V: 1, mV: 1e-3 }],
+    ['A', '#bc97ed', { A: 1, mA: 1e-3, 'µA': 1e-6 }],
+    ['F', '#62d6cc', { F: 1, mF: 1e-3, 'µF': 1e-6, nF: 1e-9, pF: 1e-12 }],
+    ['°C', '#ed9d82', { '°C': 1 }], ['°F', '#f08aae', { '°F': 1 }],
+  ];
+  const units = new Map();
+  for (const [base, , prefixes] of dimensions) {
+    for (const [unit, factor] of Object.entries(prefixes)) units.set(unit, { base, factor, prefixes });
+  }
+  const dimension = r => units.get(r[2])?.base || r[2] || '';
+  function chartValue(row) {
+    const [, v, unit, , overload, status] = row;
+    if (overload || !Number.isFinite(v) || (status && status !== 'OK')) return null;
+    return v * (units.get(unit)?.factor ?? 1);
+  }
+  function formatDmm(base, value) {
+    const prefixes = units.get(base)?.prefixes;
+    if (prefixes && value) {
+      for (const [unit, factor] of Object.entries(prefixes)) {
+        if (Math.abs(value) >= factor) return BJ.sig(value / factor, 4) + ' ' + unit;
       }
     }
-    chart.contacts = events;
-    // Break the line across ranges. Never plot volts on an ohms axis.
-    return visible.map(r => r[2] === unit ? r : [r[0], null]);
+    return (BJ.sig(value, 4) + ' ' + base).trim();
+  }
+  BJ.dmmSpark = rows => {
+    if (!rows.length) return [];
+    const base = dimension(rows.at(-1));
+    return rows.map(r => [r[0], dimension(r) === base ? chartValue(r) : null]);
+  };
+  const historyScales = new Map(dimensions.map(([base], i) => [base, i + 2]));
+  function meterData(rows, chart) {
+    const [x0, x1] = chart.xRange || chart.defaultX();
+    const last = rows.findLast(r => r[0] <= x1 && r[2]);
+    const base = last ? dimension(last) : '';
+    chart.dmmUnit = base;
+    const events = chart.contacts = [];
+    const active = chart.activeScales = new Set(['y']);
+    const data = Array.from({ length: dimensions.length + 2 }, () => Array(rows.length).fill(null));
+    let contact = false;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i], t = row[0];
+      data[0][i] = t;
+      const state = contactState(row);
+      if (!contactMode(row[3])) {
+        if (contact) events.push({ t, state: null });
+        contact = false;
+      } else if (state && events.at(-1)?.state !== state) {
+        events.push({ t, state, value: row[1] }); contact = true;
+      }
+      const value = chartValue(row);
+      if (value === null) continue;
+      const key = dimension(row);
+      const index = key === base ? 1 : historyScales.get(key);
+      if (!index) continue;
+      data[index][i] = value;
+      if (index > 1 && t >= x0 && t <= x1) active.add(key);
+    }
+    const legend = chart.tb.querySelectorAll('.u-legend .u-series');
+    dimensions.forEach(([unit], i) => {
+      if (legend[i + 2]) legend[i + 2].style.display = active.has(unit) ? '' : 'none';
+    });
+    return data;
   }
   function drawContacts(chart, x0, x1) {
     const events = chart.contacts || [];
-    const last = events.at(-1);
-    continuity.hidden = !live || st.mode !== 'DMM' || !contactMode(st.dmm?.function) || !last;
+    const last = events.findLast(e => e.state && e.t <= x1);
+    continuity.hidden = !last || !events.some((e, i) => e.state && e.t <= x1 && (events[i + 1]?.t ?? Infinity) >= x0);
     if (continuity.hidden) return;
     const badge = continuity.querySelector('strong');
     const note = continuity.querySelector('span');
-    const hit = events.findLast(e => e.state === 'Closed');
+    const hit = events.findLast(e => e.state === 'Closed' && e.t <= x1);
     const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
-    const m = st.dmm;
+    const m = live && st.mode === 'DMM' && st.dmm || {};
     const current = contactState([0, m.value, m.unit, m.function, m.overload, m.status]);
     const recent = Number.isFinite(m.age_ms) && m.age_ms >= 0 && m.age_ms < 3000;
     badge.textContent = chart.hold ? 'Held' : !current ? '—' : recent ? current : 'Last ' + current.toLowerCase();
@@ -97,6 +147,7 @@
     ctx.lineWidth = 2;
     for (let i = 0; i < events.length; i++) {
       const e = events[i], next = events[i + 1];
+      if (!e.state) continue;
       const a = x(e.t), b = next ? x(next.t) : right;
       if (a > right || b < left) continue;
       const closed = e.state === 'Closed';
@@ -106,14 +157,22 @@
       }
       ctx.strokeStyle = ctx.fillStyle = closed ? '#82d39a' : '#94a8be';
       ctx.beginPath(); ctx.moveTo(a, y(e)); ctx.lineTo(b, y(e));
-      if (next) ctx.lineTo(b, y(next));
+      if (next?.state) ctx.lineTo(b, y(next));
       ctx.stroke();
       ctx.beginPath(); ctx.arc(a, y(e), 3, 0, Math.PI * 2); ctx.fill();
     }
   }
   const dmmChart = new BJ.ChartBox($('cDmm'), {
-    id: 'dmm', history: 'dmm', source: () => H.dmm, prepareRows: prepareDmm, drawTrace: drawContacts,
-    series: [{ label: 'DMM', stroke: '#82d39a', scale: 'y', col: 1, points: { show: true, size: 5 } }], scales: { y: { unit: '', label: 'DMM' } }, axes: [{ scale: 'y', unit: '' }],
+    id: 'dmm', history: 'dmm', source: () => H.dmm, fullHistory: true, plotData: meterData, drawTrace: drawContacts,
+    series: [
+      { label: 'DMM', stroke: '#82d39a', scale: 'y', points: { show: true, size: 5 }, format: (c, v) => formatDmm(c.dmmUnit, v) },
+      ...dimensions.map(([unit, stroke]) => ({ label: unit, stroke, scale: unit, points: { show: true, size: 5 }, format: (c, v) => formatDmm(unit, v) })),
+    ],
+    scales: { y: { label: 'DMM' }, ...Object.fromEntries(dimensions.map(([unit]) => [unit, { unit }])) },
+    axes: [
+      { scale: 'y', format: (c, v) => formatDmm(c.dmmUnit, v) },
+      ...dimensions.map(([unit, color]) => ({ scale: unit, side: 1, optional: true, color, format: (c, v) => formatDmm(unit, v) })),
+    ],
     yChoices: [{ key: 'y', label: 'DMM', scale: 'y', series: 1, color: '#82d39a' }],
     markerText: (m) => `${BJ.sig(m.values.value, 5)} ${m.values.unit || ''}`,
   });
