@@ -146,5 +146,22 @@ class NoDpsWrites(unittest.TestCase):
             self.assertNotRegex(body, r"bench\.dps\.|dps_lock|\.set\(|\.on\(|\.off\(", fn)
 
 
+def test_instrument_checklist_matches_guide():
+    d = ckl.load_definition(ckl.INSTRUMENT_PATH)
+    assert d["id"] == "instruments"
+    lines = Path(_src_path(d["sources"]["guide"]["path"])).read_text().splitlines()
+    steps = [s for sec in d["sections"] for s in sec["steps"]]
+    assert len(steps) == 14
+    for step in steps:
+        start, end = map(int, step["source"]["lines"].split("-"))
+        paragraph = " ".join(lines[start - 1:end])
+        assert paragraph == f"**{step['id']} · {step['title']}.** {step['text']}"
+        bounds = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", paragraph)]
+        for check in step.get("checks", []):
+            for key in ("min", "max"):
+                if key in check and check[key] != 0:
+                    assert check[key] in bounds, (step["id"], check)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

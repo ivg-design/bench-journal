@@ -154,3 +154,10 @@ def test_frame_only_writes_successful_png_with_valid_metadata(cli, tmp_path):
         assert out.read_bytes() == b"original"
     result, _ = cli(command, (200, PNG, {"X-Frame-Meta": '{"w": 1280}'}))
     assert result["w"] == 1280 and out.read_bytes() == PNG
+
+
+def test_instrument_session_only_starts_a_checklist(cli):
+    for args, expected in [("", "Instrument checks"), (" bench 2", "bench 2")]:
+        _, requests = cli("session instruments" + args, {"ok": True, "session": {"folder": "test"}})
+        assert requests == [("POST", "/api/session/start",
+                             {"author": "test", "name": expected, "checklist": "instruments"})]

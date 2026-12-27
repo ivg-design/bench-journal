@@ -78,8 +78,12 @@ class Bench:
         self.own_o2_write_until = 0.0
         self.last_dmm_at = None
         self.last_scope_fetch = 0.0
-        self.checklist_def = ckl.load_definition()
+        self.default_checklist = ckl.load_definition()
         self.checklist = None
+
+    @property
+    def checklist_def(self):
+        return self.checklist.defn if self.checklist else self.default_checklist
 
     def invalidate_control(self, kind):
         # A queued action must never survive an OFF, release or change of instrument.
@@ -142,13 +146,14 @@ class Bench:
                            "simulated": (o.get("app") or {}).get("simulated"),
                            "fw": (o.get("firmware") or {}).get("version")}}
 
-    def start_session(self, name, source):
+    def start_session(self, name, source, definition=None):
         self.session = Session.create(name, meta=self.instrument_meta(), root=self.sync.session_base())
         self.last_session_id = self.session.id
-        self.checklist = ckl.ChecklistState(self.session.folder, self.checklist_def)
+        self.checklist = ckl.ChecklistState(self.session.folder, definition or self.default_checklist)
         self.markers, self.annotations, self.levels = [], [], []
         self.broadcast({"type": "chart_marks", "markers": [], "annotations": [], "levels": []})
-        self.event("session_start", source, text=name, data={"folder": self.session.folder})
+        self.event("session_start", source, text=name,
+                   data={"folder": self.session.folder, "checklist": self.checklist_def["id"]})
         self.broadcast_state()
         return self.session
 
@@ -400,7 +405,10 @@ async def api_session_start(request):
     if bench.session:
         return jerr(409, "session_running", f"session '{bench.session.name}' is running: stop it first",
                     session=bench.session.info())
-    s = bench.start_session(name, src_of(request, b))
+    if b.get("checklist") not in (None, "instruments"):
+        return jerr(400, "bad_checklist", "choose instruments or omit checklist for the default")
+    definition = ckl.load_definition(ckl.INSTRUMENT_PATH) if b.get("checklist") == "instruments" else None
+    s = bench.start_session(name, src_of(request, b), definition)
     return web.json_response({"ok": True, "session": s.info()})
 
 
@@ -1079,7 +1087,7 @@ async def api_checklist_reading(request):
         if b.get("source", "live") == "live":
             if not c.get("reading"):
                 return jerr(400, "manual_only", "this check has no instrument reading: type the value")
-            raw = ckl.live_reading(c["reading"], bench.state, now())
+            raw = ckl.live_reading(c["reading"], bench.state, now(), c)
             if c.get("require_rel") and not raw.get("rel"):
                 return jerr(409, "leads_not_nulled", "the 2C23T REL is off: null the leads first (the pass limit assumes nulled leads)",
                             reading=raw)

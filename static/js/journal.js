@@ -1,4 +1,4 @@
-/* Journal drawer: timeline + notes, first power-up checklist (bound to the running session). */
+/* Journal drawer: timeline, notes and the active session's checklist. */
 'use strict';
 (function () {
   BJ.S.events = [];
@@ -54,11 +54,23 @@ $('markBtn').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ checklist
+const startInstruments = $('startInstruments');
+BJ.on('disconnect', () => { startInstruments.disabled = true; });
+startInstruments.onclick = async () => {
+  if (BJ.S.session || startInstruments.disabled) return;
+  startInstruments.disabled = true;
+  const r = await BJ.api('/api/session/start', { name: 'Instrument checks', checklist: 'instruments' });
+  if (!r.ok) {
+    startInstruments.disabled = !!BJ.S.session || ws?.readyState !== 1;
+    BJ.toast(`${r.error}: ${r.message}`, true);
+  }
+};
 async function loadChecklist(version) {
   const before = BJ.S.ckState;
   const r = await BJ.api('/api/checklist', undefined, 'GET');
   if (!r.ok || version !== revision || r.session !== (BJ.S.session?.id ?? null)) return;
   BJ.S.ckDef = r.definition;
+  startInstruments.disabled = !!BJ.S.session || ws?.readyState !== 1;
   if (BJ.S.ckState === before) BJ.S.ckState = r.state; // a live update may already be newer
   renderChecklist();
 }
@@ -81,7 +93,7 @@ function renderChecklist() {
   const def = BJ.S.ckDef; if (!def) return;
   const st = (BJ.S.ckState && BJ.S.ckState.steps) || {};
   const has = !!(BJ.S.session && BJ.S.ckState);
-  $('ckNoSess').hidden = has;
+  $('ckNoSess').hidden = !!BJ.S.session;
   $('ckBody').className = has ? '' : 'ck-disabled';
   $('ckTitle').textContent = def.title;
   let total = 0, done = 0, fails = 0;
@@ -94,7 +106,7 @@ function renderChecklist() {
       total++; const ss = st[s.id] || {}; if (ss.done) { done++; sDone++; } if (ss.verdict === 'fail') fails++;
       const sid = BJ.esc(s.id);
       const doc = def.sources[s.source.doc];
-      const srcLabel = `${doc.path.split('/').slice(-1)[0]}:${s.source.lines}`;
+      const srcLabel = def.id === 'instruments' ? `Guide ${s.source.lines}` : `${doc.path.split('/').slice(-1)[0]}:${s.source.lines}`;
       const readings = ss.checks || {};
       const badges = (s.checks || []).map((c) => { const r = readings[c.id]; return r ? `<span class="chip-mini ${r.verdict || 'rec'}">${BJ.esc(c.id)}</span>` : ''; }).join('');
       const isOpen = openSteps.has(s.id);
@@ -104,10 +116,10 @@ function renderChecklist() {
               ${g.v != null ? `<span>V <button class="copy" data-copy="${g.v.toFixed(2)}" title="copy, then paste into the DPS panel's V box">${g.v.toFixed(2)}</button></span>` : ''}
               ${g.i != null ? `<span>I limit <button class="copy" data-copy="${g.i.toFixed(3)}" title="copy, then paste into the DPS panel's I box">${g.i.toFixed(3)}</button></span>` : ''}
               <span class="lbl">apply it yourself in the DPS panel</span></div>`).join('')}
-          ${(s.checks || []).length ? `<table class="checks"><tr><th>check</th><th>expected (from the docs)</th><th>recorded</th><th></th></tr>
+          ${(s.checks || []).length ? `<table class="checks"><tr><th>check</th><th>expected</th><th>recorded</th><th></th></tr>
             ${(s.checks).map((c) => { const r = readings[c.id]; return `<tr>
               <td class="lbl">${BJ.esc(c.label)}${c.require_rel ? ' <span class="src" title="the 2C23T REL must be on (leads nulled)">REL</span>' : ''}</td>
-              <td class="exp"><b>${BJ.esc(expectStr(c))}</b><br>${BJ.esc(c.expect_text || '')}${c.relative_to ? ` (relative to ${BJ.esc(c.relative_to)})` : ''}</td>
+              <td class="exp"><b>${BJ.esc(expectStr(c))}</b>${c.expect_text && c.expect_text !== expectStr(c) ? '<br>' + BJ.esc(c.expect_text) : ''}${c.relative_to ? ` (relative to ${BJ.esc(c.relative_to)})` : ''}</td>
               <td class="val ${r ? (r.verdict || 'rec') : ''}">${r ? `${BJ.sig(r.value, 5)} ${BJ.esc(c.unit)} ${r.verdict ? '· ' + r.verdict.toUpperCase() : ''}<small>${c.relative_to && r.compared != null ? 'Δ ' + BJ.sig(r.compared, 4) + ' ' + BJ.esc(c.unit) + ' · ' : ''}${BJ.esc(r.origin.source)}${r.origin.emulator ? ' (emulator)' : ''}</small>` : '—'}</td>
               <td><div class="manual">
                 ${c.reading ? `<button class="btn take" data-take="${BJ.esc(c.id)}" title="record the live ${READ_LABEL[c.reading]} value">Take reading · ${READ_LABEL[c.reading]}</button>` : ''}
@@ -120,7 +132,7 @@ function renderChecklist() {
           <input type="checkbox" data-done="${sid}" aria-label="Mark ${sid} done" ${ss.done ? 'checked' : ''} title="ticked = done">
           <span class="step-id">${BJ.esc(s.id)}</span>
           <span class="step-title" data-open="${sid}" role="button" tabindex="0" aria-expanded="${isOpen}">${BJ.esc(s.title)} ${badges}</span>
-          <span class="src" title="${BJ.esc(doc.path)} — ${BJ.esc(doc.section)}${s.source.ref ? ', ' + BJ.esc(s.source.ref) : ''}">${BJ.esc(srcLabel)}</span>
+          <span class="src" title="${BJ.esc(doc.path)}:${BJ.esc(s.source.lines)} — ${BJ.esc(doc.section)}${s.source.ref ? ', ' + BJ.esc(s.source.ref) : ''}">${BJ.esc(srcLabel)}</span>
           <span class="verd">${['pass', 'fail', 'skip'].map((v) => `<button class="${v} ${ss.verdict === v ? 'on' : ''}" data-verdict="${v}">${v}</button>`).join('')}</span>
         </div>${body}</div>`;
     }).join('');

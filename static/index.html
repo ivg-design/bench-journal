@@ -348,8 +348,11 @@
       <p class="hint">Private by default: bench data can reveal unreleased hardware. Never force-pushes; if the remote diverges, syncing stops and says so.</p></section>
   </div>
   <div class="dpane" id="dCk" hidden>
-    <div class="ck-hint">Suggestions only: the checklist never changes the supply.</div>
-    <div class="ck-nosess" id="ckNoSess">Start a session to record the checklist.</div>
+    <div class="ck-hint">Checklist readings never change instrument settings.</div>
+    <div class="ck-nosess" id="ckNoSess">
+      <div>Use Start session for the checklist below, or check the meter, scope, generator and DPS in a separate session.</div>
+      <button id="startInstruments" class="btn sm" disabled>Start instrument checks</button>
+    </div>
     <h2 id="ckTitle" class="ck-title"></h2>
     <div id="ckBody"></div>
   </div>

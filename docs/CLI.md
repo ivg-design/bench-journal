@@ -165,6 +165,7 @@ app's **Project & sync** tab. **Credentials can't be set or shown from the CLI**
 ## note / session / checklist
 ```
 benchctl note "ripple fine at 5.10 V"
+benchctl session instruments [NAME]            # one-session instrument checklist, no device writes
 benchctl session start bring-up 1 | stop | export [ID] | list | events [--limit 40]
 benchctl checklist show
 benchctl checklist reading A2 vin_gnd --value 4700 [--unit Ω]

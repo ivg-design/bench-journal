@@ -15,6 +15,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 import config  # noqa: E402
 DEF_PATH = config.checklist_path(os.path.join(HERE, "..", "checklist", "example-first-power-up.json"))
+INSTRUMENT_PATH = os.path.join(HERE, "..", "checklist", "instrument-checks.json")
 
 PREFIX = {"": 1.0, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6}
 OHM = {"Ω", "Ω", "ohm", "Ohm", "OHM", "ohms", "R"}
@@ -111,8 +112,9 @@ def evaluate(check, value, ref_value=None):
     return ("pass" if ok else "fail"), v
 
 
-def live_reading(source: str, state: dict, now: float):
+def live_reading(source: str, state: dict, now: float, check=None):
     """Value from the pollers' last state, in the instrument's own unit. Raises ValueError with a plain reason."""
+    check = check or {}
     if source == "dmm":
         o2 = state.get("o2") or {}
         if not o2.get("connected"):
@@ -126,6 +128,12 @@ def live_reading(source: str, state: dict, now: float):
             raise ValueError("no fresh DMM reading")
         if r.get("overload"):
             raise ValueError("DMM shows overload (OL)")
+        if check.get("function"):
+            if r.get("function") != check["function"]:
+                raise ValueError(f"select {check['function']} first")
+            switches = st.get("dmm_state") or {}
+            if switches.get("hold") is not False or switches.get("rel") is not False or r.get("status") == "HOLD":
+                raise ValueError("confirm HOLD and REL are both off before recording a reference")
         return {"value": float(r["value"]), "unit": r.get("unit") or "", "function": r.get("function"),
                 "range": r.get("range"), "rel": bool((st.get("dmm_state") or {}).get("rel")), "age_s": round(age, 2)}
     if source in READ_SOURCES and source.startswith("dps."):
@@ -137,6 +145,11 @@ def live_reading(source: str, state: dict, now: float):
             raise ValueError("no fresh DPS read-back")
         key = source.split(".", 1)[1]
         st = d.get("status") or {}
+        if check.get("output"):
+            if st.get("output") != check["output"] or st.get("protection") != "OK":
+                raise ValueError(f"expected {check['output']} and clear protections, verify the physical panel")
+            if check.get("mode") and st.get("mode") != check["mode"]:
+                raise ValueError(f"expected {check['mode']}, verify the physical panel")
         if st.get(key) is None:
             raise ValueError(f"DPS status has no {key}")
         unit = "V" if key.startswith("v") else "A"

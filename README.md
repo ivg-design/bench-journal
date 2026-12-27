@@ -97,6 +97,13 @@ bin/benchctl note "ripple 38 mV p-p at 5.10 V"
 Read the [agent guide](docs/AGENT-GUIDE.md) first. Then see the [CLI reference](docs/CLI.md) and the
 [HTTP API](docs/API.md).
 
+## Check the instruments
+
+When no session is running, open **Journal → Checklist → Start instrument checks**. This starts a
+[14-step functional check](checklist/instrument-checks.md) for the multimeter, signal generator, both
+oscilloscope channels and the DPS-150. It leaves all output decisions to the person at the bench.
+The microscope is optional and stays out of this check. The next ordinary session uses your usual checklist.
+
 ## Documentation
 | | |
 |---|---|

@@ -21,13 +21,17 @@ Send a JSON object with finite numbers. Use JSON booleans for switches. Invalid 
 | GET `/api/state` | `?history=1` adds recent chart data | instruments, links, session, sync, user name, version |
 | GET `/api/events` | `?id=SESSION&limit=500` | oldest first, last 500 by default, `limit=0` for all |
 | GET `/api/sessions` | | session folders under the active project or the default session root |
-| POST `/api/session/start` | `{name}` | start, or 409 `session_running` if another session is active |
+| POST `/api/session/start` | `{name, checklist?: "instruments"}` | start, or 409 `session_running` if another session is active |
 | POST `/api/session/stop` | `{force?: bool}` | stop after recording and scope capture have finished |
 | POST `/api/session/export` | `{id?}` | `report.md` + `report.html` into the report folder |
 | POST `/api/note` | `{text}` | timeline note |
 | POST `/api/marker` | `{label}` | timeline marker |
 | GET `/api/clients` | | open windows (browser / desktop) and what they show |
 | GET `/files/{session}/{path}` | | a file from a session folder |
+
+Omit `checklist` to use the configured default. The optional `"instruments"` value selects the bundled
+[instrument procedure](../checklist/instrument-checks.md) for this session. It sends no control commands.
+Unknown selections return 400 `bad_checklist`.
 
 Session IDs for events, file reads and exports resolve within the active project. New session events include
 `session_id` and a one-based `seq`. Older journals can lack these fields. A project export goes into its

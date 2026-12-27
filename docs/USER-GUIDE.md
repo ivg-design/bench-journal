@@ -121,6 +121,17 @@ Anything saved with no session running starts one named `quick`. **Export** writ
 (default `~/Bench Sessions/reports/`; set `report_dir` in config.json).
 
 ## Checklist
+
+With no session open, select **Journal → Checklist → Start instrument checks** to run the
+[bench procedure](../checklist/instrument-checks.md). Check which project is active first. The procedure
+uses your usual journal storage and sync settings. It needs no camera. Open each section, select a step title
+to read its instructions, then use **Take reading** for a connected instrument or type the value in the
+displayed unit and select **Save**. Press Enter to save a note. Record a verdict and tick the step when done.
+
+Live readings for this procedure check mode and freshness. Use the indicated DMM function with HOLD and
+REL off. DPS setpoints require STOP and output readings require the specified CV or CC mode. When a value is
+refused, check the panel and record any discrepancy. Stop the session to return to your default checklist.
+
 The checklist in the Journal drawer is bound to the running session. Each step cites a source document and line
 range. Readings can be typed in or taken live from the DPS or the DMM. Each one is judged pass or fail against the
 limits in the checklist file; suggested supply settings are copy-only, so the checklist never writes to the supply.

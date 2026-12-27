@@ -915,8 +915,12 @@ def c_note(a):
 
 def c_session(a):
     op = a.op
-    if op == "start":
-        r = post("/api/session/start", {"name": " ".join(a.args)})
+    if op in ("start", "instruments"):
+        payload = {"name": " ".join(a.args)}
+        if op == "instruments":
+            payload["name"] = payload["name"] or "Instrument checks"
+            payload["checklist"] = "instruments"
+        r = post("/api/session/start", payload)
         emit(r, f"session {r.get('session', {}).get('folder')}")
     elif op == "stop":
         if a.args:
@@ -1055,7 +1059,11 @@ def build():
     sy.add_argument("--exclude", help="comma list of categories to stop syncing"); sy.add_argument("--videos", choices=["on", "off"], help="videos via Git LFS")
     sy.set_defaults(fn=c_sync)
     n = sp.add_parser("note", help="timeline note"); n.add_argument("text", nargs="+"); n.set_defaults(fn=c_note)
-    se = sp.add_parser("session", help="sessions"); se.add_argument("op", choices=["start", "stop", "export", "list", "events"]); se.add_argument("args", nargs="*"); se.add_argument("--limit", type=int, default=40); se.set_defaults(fn=c_session)
+    se = sp.add_parser("session", help="sessions")
+    se.add_argument("op", choices=["start", "instruments", "stop", "export", "list", "events"])
+    se.add_argument("args", nargs="*")
+    se.add_argument("--limit", type=int, default=40)
+    se.set_defaults(fn=c_session)
     ck = sp.add_parser("checklist", help="first power-up checklist")
     ck.add_argument("op", choices=["show", "reading", "tick", "verdict", "note"]); ck.add_argument("args", nargs="*")
     ck.add_argument("--value", type=float); ck.add_argument("--unit"); ck.add_argument("--live", action="store_true"); ck.add_argument("--undo", action="store_true")

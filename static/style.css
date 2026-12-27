@@ -380,6 +380,7 @@ body.mode-all .camtools select { max-width: 120px } body.mode-all .tools button 
 .ck-hint { font-size: 11.5px; color: var(--dim); margin-bottom: 6px }
 .ck-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--mut); margin: 6px 0 }
 .ck-nosess { padding: 7px 10px; margin-bottom: 8px; border-radius: 6px; background: #141b22; border: 1px solid #2a3a4c; color: #c2d4ea; font-size: 12px }
+#startInstruments { margin-top: 8px }
 .ck-sec { margin-bottom: 4px }
 .ck-sec > summary { cursor: pointer; list-style: none; padding: 5px 2px; font-weight: 600; font-size: 12px; color: #c3cad5; display: flex; gap: 6px; align-items: center; border-bottom: 1px solid var(--line) }
 .ck-sec > summary::before { content: "▸"; color: var(--dim); width: 10px } .ck-sec[open] > summary::before { content: "▾" }
@@ -390,7 +391,7 @@ body.mode-all .camtools select { max-width: 120px } body.mode-all .tools button 
 .step-row { display: flex; align-items: center; gap: 6px; padding: 2px; border-radius: 4px }
 .step-row input[type=checkbox] { width: 14px; height: 14px; accent-color: var(--ok); margin: 0 }
 .step-id { font: 600 11px var(--f-num); color: var(--mut); width: 30px; flex: none }
-.step-title { flex: 1; cursor: pointer; min-width: 0; font-size: 12.5px }
+.step-title { overflow-wrap: anywhere; flex: 1; cursor: pointer; min-width: 0; font-size: 12.5px }
 .step.done .step-title { color: var(--mut); text-decoration: line-through }
 .verd { display: flex; gap: 2px }
 .verd button { font: 600 10px var(--f-num); padding: 0 5px; border-radius: 3px; background: transparent; border: 1px solid var(--line-2); color: var(--dim); cursor: pointer }
@@ -400,8 +401,8 @@ body.mode-all .camtools select { max-width: 120px } body.mode-all .tools button 
 .src { font: 10px var(--f-num); color: var(--dim); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; white-space: nowrap; cursor: help }
 .chip-mini { font: 600 9.5px var(--f-num); padding: 0 4px; border-radius: 3px }
 .chip-mini.pass { color: var(--ok); background: #173a26 } .chip-mini.fail { color: #ff8d8f; background: #401a1c } .chip-mini.rec { color: #9cc8ef; background: #182633 }
-.step-body { padding: 4px 4px 8px 22px }
-.step-text { color: #aeb6c2; font-size: 12px; margin: 2px 0 6px }
+.step-body { overflow-x: auto; padding: 4px 4px 8px 22px }
+.step-text { line-height: 1.5; color: #aeb6c2; font-size: 12px; margin: 2px 0 6px }
 .step-text code { font: 11px var(--f-num); background: var(--panel-3); padding: 0 4px; border-radius: 3px }
 .suggest { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 5px 8px; margin: 4px 0; background: #141b22; border: 1px dashed #2a3a4c; border-radius: 5px; font-size: 11.5px; color: #c2d4ea }
 .copy { font: 11.5px var(--f-num); background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 6px; cursor: pointer }
@@ -418,6 +419,10 @@ td.val small { display: block; font: 10px var(--f-num); color: var(--dim) }
 .manual .btn { padding: 2px 6px; font-size: 11px }
 .take { background: #142734 !important; border-color: #28526e !important; color: #a7dcf4 !important }
 .step-note { display: flex; gap: 6px; margin-top: 6px } .step-note input { flex: 1; font-size: 12px }
+@media (max-width: 460px) {
+  .step-row .src { display: none }
+  .step-body { padding-left: 4px }
+}
 .ck-disabled .step-row input, .ck-disabled .verd button, .ck-disabled .manual, .ck-disabled .step-note { pointer-events: none; opacity: .45 }
 
 /* ---------- dialogs / toast */

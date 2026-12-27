@@ -6,6 +6,10 @@ The public repository starts at 0.3.0; the 0.1.0 and 0.2.0 entries describe the 
 
 ## [Unreleased]
 ### Added
+- **Instrument checks** in Journal → Checklist and `benchctl session instruments`. The 14 steps cover
+  multimeters, generator output, both scope channels and the DPS-150 without a camera. The choice lasts
+  for one session. It never switches an output.
+- A camera-free two-driver regression test with isolated PTYs, plus a browser test of the checklist.
 - `BJ_LAUNCH_WRAPPER=/path/to/executable` for `scripts/install.sh`: start the server through your own signed launcher.
 
 ### Changed

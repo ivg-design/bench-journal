@@ -17,6 +17,15 @@ emulators), then run for example `node tests/e2e2.mjs`. `node tests/make_screens
 `docs/images/` from the emulators and a synthetic camera frame. The project sync suite uses a fresh local
 repository and intercepts the GitHub CLI status request in Chrome.
 
+## Instrument regression tests
+
+On macOS, run `.venv/bin/python -m pytest -q tests/test_bench_workflow.py` for one camera-free session
+through the HTTP API and both direct serial drivers. The fixture creates its own pair of PTYs and refuses
+other devices. It checks DPS confirmation, current limiting and OFF, DMM mode, generator control, both scope
+traces, saved samples and shutdown. The emulators have independent synthetic sources. They do not simulate
+an electrical connection. For the checklist UI, run `node tests/e2e_instruments.mjs` on a fresh emulator
+server as described above. Physical observations belong in a separate session.
+
 ## Rules
 - **Tests never touch real hardware.** Use the pty emulators in `tests/emulators/` and mocks. Driver tests must
   refuse to run if they would open a real `/dev/cu.*` port.

@@ -232,3 +232,52 @@ async def test_no_unintended_auto_connect_from_bad_settings(api):
     Path(extras.SETTINGS_PATH).write_text('{"dps":{"auto_connect":"false"},"o2":{"auto_connect":1}}')
     settings = extras.load_settings()
     assert all(settings[k]["auto_connect"] is False for k in ("dps", "o2"))
+
+
+async def test_instrument_checklist_is_session_local_and_read_only(api, tmp_path, monkeypatch):
+    import report
+    c, bench = api
+    monkeypatch.setattr(report, "REPORT_DIR", str(tmp_path / "reports"))
+    original = bench.checklist_def
+    await post(c, "session/start", 400, name="unknown", checklist="../other")
+    assert bench.session is None
+    work = (await post(c, "session/start", name="Instrument checks", checklist="instruments"))["session"]
+    assert bench.checklist_def["id"] == "instruments"
+    await post(c, "session/start", 409, name="replacement")
+    assert not bench.o2_control and not bench.recs
+    # Meter values must come from the selected function with HOLD and REL off.
+    st = {"mode": "DMM", "dmm_state": {"hold": False, "rel": False},
+          "dmm": {"function": "ACV", "age_ms": 0, "unit": "V", "value": 1.55}}
+    bench.state["o2"] = {"connected": True, "at": app.now(), "status": st}
+    await post(c, "checklist/reading", 409, step="M2", check="cell")
+    st["dmm"]["function"] = "DCV"
+    for key in ("hold", "rel"):
+        st["dmm_state"][key] = True
+        await post(c, "checklist/reading", 409, step="M2", check="cell")
+        st["dmm_state"][key] = False
+    cell = await post(c, "checklist/reading", step="M2", check="cell")
+    assert cell["check"]["verdict"] == "pass"
+    dps = {"output": "STOP", "mode": "CV", "vset": 3, "iout": .030, "protection": "OK"}
+    bench.state["dps"] = {"connected": True, "at": app.now(), "status": dps}
+    setting = await post(c, "checklist/reading", step="P1", check="vset")
+    assert setting["check"]["verdict"] == "pass"
+    await post(c, "checklist/reading", 409, step="P3", check="iout")
+    dps["output"] = "RUN"
+    await post(c, "checklist/reading", 409, step="P1", check="vset")
+    await post(c, "checklist/reading", 409, step="P4", check="iout")
+    loaded = await post(c, "checklist/reading", step="P3", check="iout")
+    assert loaded["check"]["value"] == 30 and loaded["check"]["verdict"] == "pass"
+    dps["output"] = "STOP"
+    bad = await post(c, "checklist/reading", step="S1", check="freq", source="manual", value=1.2, unit="kHz")
+    assert bad["check"]["verdict"] == "fail"
+    await post(c, "session/stop")
+    assert bench.checklist_def is original
+    exported = await post(c, "session/export", id=work["id"])
+    for key in ("md", "html"):
+        doc = Path(exported[key]).read_text()
+        assert "Session checklist" in doc and "S1 Channel 1" in doc and "1200 Hz" in doc
+        assert doc.index("S1 Channel 1") < doc.index("P3 Loaded voltage")
+    await post(c, "session/start", name="normal")
+    assert bench.checklist.defn is original
+    bench.dps.backend.call.assert_not_called()
+    bench.o2.backend.call.assert_not_called()

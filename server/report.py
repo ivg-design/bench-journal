@@ -137,7 +137,7 @@ def _checklist_rows(folder):
     with open(p, encoding="utf-8") as f:
         state = json.load(f)
     try:
-        defn = ckl.load_definition()
+        defn = ckl.load_definition(ckl.INSTRUMENT_PATH) if state.get("checklist") == "instruments" else ckl.load_definition()
     except Exception:  # noqa: BLE001
         defn = {"sections": []}
     # Older sessions may have a different checklist, or their definition may no longer exist.
@@ -338,7 +338,7 @@ def _render(session_folder, out):
             md.append(f"- {_hms(e['ts'] - t0)} `{(e.get('data') or {}).get('file')}` ({_event_text(e)})")
         md.append("")
     if ck_rows:
-        md += ["## First power-up checklist", "", "| step | status | readings | note |", "|---|---|---|---|"]
+        md += ["## Session checklist", "", "| step | status | readings | note |", "|---|---|---|---|"]
         for r in ck_rows:
             md.append("| " + " | ".join(x.replace("|", "\\|") for x in r) + " |")
         md.append("")
@@ -382,7 +382,7 @@ figure{{margin:12px 0 20px}} figure img{{box-sizing:border-box;max-width:100%;bo
 <h2>Summary</h2><ul>{summary_html}</ul>
 {'<h2>Plots</h2>' + plots_html if plots else ''}
 <h2>Timeline</h2><table><tr><th>Elapsed</th><th>Time</th><th>Event</th><th>Detail</th><th>By</th></tr>{rows_html}</table>
-{'<h2>First power-up checklist</h2><table class="ck"><tr><th>step</th><th>status</th><th>readings</th><th>note</th></tr>' + ck_html + '</table>' if ck_rows else ''}
+{'<h2>Session checklist</h2><table class="ck"><tr><th>step</th><th>status</th><th>readings</th><th>note</th></tr>' + ck_html + '</table>' if ck_rows else ''}
 {'<h2>Images</h2>' + figs_html if figures else ''}
 {'<h2>Recordings (in the session folder)</h2><ul>' + vids_html + '</ul>' if videos else ''}
 </body></html>"""
