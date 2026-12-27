@@ -517,10 +517,19 @@ async def test_generator_panel_reads_front_panel_changes_without_writes(dev, emu
     before = len(rx(emu))
     dev._on_line("$MODE,GEN")
     status = await dev.call({"cmd": "status"})
+    # The automatic probe deliberately returns after 100 ms. A busy PTY
+    # can deliver the duty line later, between the first and second polls.
+    assert status["mode"] == "GEN"
+    assert await until(lambda: dev.t["duty"] == 50)
+    assert rx(emu)[before:] == ["GEN:?", "GEN:DUTY:?"]
+    # Keep the synthetic readings below inside the same refresh interval
+    # even if CI suspends the test task.
+    for query in ("GEN:?", "GEN:DUTY:?"):
+        assert dev.t["stateRetryAt"][query] > 0
+        dev.t["stateRetryAt"][query] = float("inf")
+    status = await dev.call({"cmd": "status"})
     assert status["mode"] == "GEN" and status["gen"]["duty_pct"] == 50
     assert status["gen"]["running"] is False
-    await dev.call({"cmd": "status"})
-    assert rx(emu)[before:] == ["GEN:?", "GEN:DUTY:?"]
     dev._on_line("$GEN,1,731,1,17")
     dev._on_line("$DUTY,37")
     changed = (await dev.call({"cmd": "status"}))["gen"]
@@ -530,6 +539,25 @@ async def test_generator_panel_reads_front_panel_changes_without_writes(dev, emu
     dev.t["genAt"] -= 4
     assert (await dev.call({"cmd": "status"}))["gen"] is None
     assert rx(emu)[before:] == ["GEN:?", "GEN:DUTY:?"]
+
+
+@pytest.mark.asyncio
+async def test_late_generator_duty_readback(monkeypatch):
+    d = O2C23TDirect()
+    sent = []
+
+    async def answer_gen_only(cmd):
+        sent.append(cmd)
+        if cmd == "GEN:?":
+            d._on_line("$GEN,0,1000,1,10")
+
+    monkeypatch.setattr(d, "_connected", lambda: True)
+    monkeypatch.setattr(d, "_send", answer_gen_only)
+    d._on_line("$MODE,GEN")
+    assert (await d.call({"cmd": "status"}))["gen"]["duty_pct"] is None
+    d._on_line("$DUTY,50")
+    assert (await d.call({"cmd": "status"}))["gen"]["duty_pct"] == 50
+    assert sent == ["GEN:?", "GEN:DUTY:?"]
 
 
 @pytest.mark.asyncio
